@@ -1718,21 +1718,29 @@ def render_html(packet: Packet, *, title: str = "Grouped review", mode: str = "r
         raise ValueError(f"unknown mode {mode!r}")
     if mode == "second_look":
         title = f"Second look: {title}"
+    return render_page(_page_data(packet, title, mode))
+
+
+def render_page(data: Mapping[str, Any], *, js: str = _JS, intro: Sequence[str] = INTRO) -> str:
+    """The page around one data block. render_html passes the packet's own data; the
+    part pages (scripts/review_parts.py) pass a part's data and their own script, with
+    the title, the button labels and the answer texts taken from that data."""
     esc = html.escape
-    intro = "".join(f"<p>{esc(p)}</p>" for p in INTRO)
+    ui, exempt = data["ui"], data["exempt"]
+    intro_html = "".join(f"<p>{esc(p)}</p>" for p in intro)
     page = _PAGE
     for marker, value in (
-        ("__CSS__", _CSS.strip()), ("__HIDE__", esc(UI_TEXT["hide_done"])), ("__NEXT__", esc(UI_TEXT["next_open"])),
-        ("__REVIEWER__", esc(UI_TEXT["reviewer"])), ("__START__", esc(UI_TEXT["start_sitting"])),
-        ("__END__", esc(UI_TEXT["end_sitting"])), ("__SAVE_SITTINGS__", esc(UI_TEXT["save_sittings"])),
-        ("__SAVE__", esc(UI_TEXT["save_answers"])), ("__LOAD__", esc(UI_TEXT["load_answers"])),
-        ("__MARK__", esc(UI_EXEMPT["mark_rest"])), ("__CLEAR__", esc(UI_TEXT["clear_saved"])),
-        ("__INTRO__", intro), ("__TITLE__", esc(title)),
+        ("__CSS__", _CSS.strip()), ("__HIDE__", esc(ui["hide_done"])), ("__NEXT__", esc(ui["next_open"])),
+        ("__REVIEWER__", esc(ui["reviewer"])), ("__START__", esc(ui["start_sitting"])),
+        ("__END__", esc(ui["end_sitting"])), ("__SAVE_SITTINGS__", esc(ui["save_sittings"])),
+        ("__SAVE__", esc(ui["save_answers"])), ("__LOAD__", esc(ui["load_answers"])),
+        ("__MARK__", esc(exempt["mark_rest"])), ("__CLEAR__", esc(ui["clear_saved"])),
+        ("__INTRO__", intro_html), ("__TITLE__", esc(data["title"])),
     ):
         page = page.replace(marker, value)
     # data and script last, so no marker inside data is ever replaced
-    page = page.replace("__JS__", _JS.strip())
-    return page.replace("__DATA__", _embed_json(_page_data(packet, title, mode)))
+    page = page.replace("__JS__", js.strip())
+    return page.replace("__DATA__", _embed_json(data))
 
 
 # --- Writing and loading ----------------------------------------------------------------------
