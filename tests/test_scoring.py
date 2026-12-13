@@ -231,6 +231,10 @@ def test_reference_case_variant_is_fabrication():
     assert r.failure_modes == ("FM-005",)
 
 
+@pytest.mark.xfail(strict=True, reason=(
+    "stale test: it encodes the rule before the case's own ticker became grounded "
+    "through the case header; test_f_every_asset_own_ticker_and_chain_pass and the "
+    "other pattern F tests in test_fix2_fabrication.py cover the current rule"))
 def test_ticker_is_not_a_valid_citation():
     r = check_fabrication({**GOOD, "entities_cited": ["BTC"]}, TRUTH)
     assert r.failure_modes == ("FM-005",)

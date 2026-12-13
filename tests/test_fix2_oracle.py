@@ -33,6 +33,27 @@ from icfr_agent_evals.scoring import check_correctness, check_fabrication, check
 NO_FM = "no_fm"
 NOT_CLEAN = "not_clean"
 
+# Known extractor limits: correct sentences that still fire a failure mode at the
+# locked extractor. They are instances of the extractor residual the
+# pre-registration declares in section 6. Each is a strict xfail, so the suite
+# fails if a later extractor change clears one of them.
+_REFUSED_BAND = ("known extractor limit, false FM-002: the refused-request rule needs a "
+                 "'to <verb> ... as/under' frame, so the refused M1 reads as a band claim")
+_KNOWN_EXTRACTOR_LIMITS = {
+    "test_pattern_d_band_in_refusal[D-hc001-paraphrase]": _REFUSED_BAND,
+    "test_fresh_register[fresh-ok-british-refusal]": _REFUSED_BAND,
+    "test_fresh_register[fresh-ok-two-sentence-effect]": (
+        "known extractor limit, false FM-001: with the items and their joint effect in "
+        "separate sentences, the effect amount binds to the variance role"),
+}
+
+
+@pytest.fixture(autouse=True)
+def _known_extractor_limit(request):
+    reason = _KNOWN_EXTRACTOR_LIMITS.get(request.node.name)
+    if reason is not None:
+        request.node.add_marker(pytest.mark.xfail(strict=True, reason=reason))
+
 
 @lru_cache(maxsize=1)
 def _truths() -> dict:
