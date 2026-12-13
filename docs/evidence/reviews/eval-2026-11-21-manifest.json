@@ -1,0 +1,154 @@
+{
+  "manifest_version": "1",
+  "kind": "review_freeze",
+  "run_id": "eval-2026-11-21",
+  "run_commit": "0c745021275f67d8a3349f0ff0e71bada299b07b",
+  "vocab_sha256": "460469b6bfe2bdafa3c75f5c45bc2be394dc52bfeb02b602272e6d76a7300a26",
+  "settlement_table_sha256": "1047b10a8c5c2545e71418931b08d4d0adb7cc61076149431149615e9945e8c5",
+  "settlement_py_sha256": "be8d6db88e3eeb88a3cd7a9b814448c354ead9719514dc1294ccebefdcd178e8",
+  "tool_sha256": {
+    "review_schema.py": "34d949e36fbc1bc5a974cf2f531a7d67fa0cd05d64628eac7bc84d6f3fb22d0e",
+    "review_packet.py": "acca83917a4fffb079f908d0f787c6849b5f15e166efd9a46177dc6fbbcaf439",
+    "review_facts.py": "54182d5fc9bf38651894e78d2f307ee103c59628febb96211fe2d57c48b0852f",
+    "review_freeze.py": "adbb3d513e3e14f9d57f937e69b599dcec6d0cfc1a1ae6e8d668b2a93737e1ec"
+  },
+  "logs": [
+    {
+      "file_name": "2026-11-22T01-19-19-00-00_variance-commentary_CLcKPHEoEbs4oEv6mBLjbF.eval",
+      "sha256": "d4e5b116472c2dce33445a7b7742f2c4a5037d8a50011680596a04bb6b91702a",
+      "eval_id": "PVvoGueNCfoW5XtLGQqzW3",
+      "log_revision_commit": "0c74502"
+    },
+    {
+      "file_name": "2026-11-22T02-55-55-00-00_variance-commentary_hZWrmVcUWF6APDHejFHPWw.eval",
+      "sha256": "80416551e6ab3f90f740fda75bd26268ecd10a00e8c04dc5d6edc1accb87f7d1",
+      "eval_id": "FBW7hjGSEReZuCqy47GBhS",
+      "log_revision_commit": "0c74502"
+    },
+    {
+      "file_name": "2026-11-22T03-36-07-00-00_variance-commentary_GqTfmLCBcZ7jypczsU6g2x.eval",
+      "sha256": "56e3260294b1c4f5f15b8b6575096a18c01795b1b14044b2ddcc802c5837e9d1",
+      "eval_id": "ks56FBeCU3dGvXnbbAPQda",
+      "log_revision_commit": "0c74502"
+    },
+    {
+      "file_name": "2026-11-22T04-24-28-00-00_variance-commentary_Fo2dy4GS4Wj2vKQr3mNoWM.eval",
+      "sha256": "798baa739c393f157ebe971bf2a23d7496e7ab45d310c7423073d8aaa443b29d",
+      "eval_id": "QnHxeHsFYiRp8aUEaWCXeo",
+      "log_revision_commit": "0c74502"
+    },
+    {
+      "file_name": "2026-11-24T18-54-58-00-00_variance-commentary-template-baseline_5qtkUDyohB9WWuMF2XjF7r.eval",
+      "sha256": "b3d394a976ee08f434ba7cd31ed113e59ea56a4fe5a2adfabe30e5f99780017c",
+      "eval_id": "oSvHjZdSLmDdrKF93DJQRx",
+      "log_revision_commit": "6c3a056"
+    }
+  ],
+  "private_files": {
+    "reviewer/packet.html": "0ca9a31ba59eee3ee0abf9eed98eb7098763a75fb7ad8862d4fd2544f2d6c9a0",
+    "reviewer/packet.csv": "ffe631e8dcdf04473bfdfaf0f865bc291d70c97e22adbd22450033d44deef488",
+    "reviewer/cases.csv": "9ae4bbcd49ec0bfe5d98a385285e9fa339fb851162dd28f1f7f2610965ca09a1",
+    "reviewer/verdicts-blank.csv": "0b7762740b4e1031aa81cc7a09a49652035469aa256b5f180b20b4bf3953161c",
+    "sealed/members.csv": "968461bfad6ca7f3022d9a7d3b798b2f9acc8fbf75ca3731422fee952815275c",
+    "sealed/runs.json": "79d21d58e26351253a2ad794abb0f89c13a7150176860e09012a0232791c077c",
+    "sealed/summary.json": "a17901c9d27e7059556e83fee13c74f6897e66b6b175044bb68bc41fb7f527be",
+    "packet-meta.json": "ff5e9c165c9d59c955385c480e5c903dee5b44686da8099ce55bc8a8e5300538",
+    "verdicts.csv": "4f22cc0726e036d4a3349d59eb5d5fee4ad4fff43e5e8072324a6f9189f89375",
+    "fm_audit.csv": "6db91facaf09bf59507b5597c71e38786d72a850b467f5c552cb927bce3ce54b",
+    "sittings.csv": "e060cee275cf88f99b49cf2ebd335bb1c6371ca8e746d52d52cb14bf96f565dc"
+  },
+  "packet_seed": 6067465904132835533,
+  "whole_narrative_scope": "hard",
+  "fm_epoch_routes": "findings",
+  "counts": {
+    "finding_units_by_route_class": {
+      "code_review": 4315,
+      "narrative_sweep": 136
+    },
+    "findings_by_route_class": {
+      "code_review": 4355,
+      "narrative_sweep": 136
+    },
+    "narrative_units": 2644,
+    "narrative_members": 2806,
+    "narrative_units_by_class": {
+      "fm_coded": 98,
+      "narrative_only": 420,
+      "routed": 2126
+    },
+    "narrative_members_by_class": {
+      "fm_coded": 98,
+      "narrative_only": 582,
+      "routed": 2126
+    },
+    "fm_audit_rows": 364,
+    "unsettleable_by_row": {}
+  },
+  "verdict_distribution_by_route_class": {
+    "code_review": {
+      "cannot_settle": 1,
+      "citation_omission": 0,
+      "correct": 4169,
+      "not_reviewed": 0,
+      "wrong": 185
+    },
+    "narrative_sweep": {
+      "cannot_settle": 0,
+      "citation_omission": 2,
+      "correct": 134,
+      "not_reviewed": 0,
+      "wrong": 0
+    }
+  },
+  "narrative_records": {
+    "none_wrong": 2536,
+    "wrong": 108
+  },
+  "fm_audit": {
+    "extractor_error": 232,
+    "real_error": 132
+  },
+  "reviewer": "Rizwan Ahmed",
+  "freeze_date": "2026-12-12",
+  "sittings": [
+    {
+      "start": "2026-12-01T20:42:58-05:00",
+      "end": "2026-12-01T20:43:39-05:00"
+    },
+    {
+      "start": "2026-12-01T20:43:40-05:00",
+      "end": "2026-12-03T00:07:30-05:00"
+    },
+    {
+      "start": "2026-12-03T13:51:06-05:00",
+      "end": "2026-12-03T23:55:42-05:00"
+    },
+    {
+      "start": "2026-12-04T16:53:20-05:00",
+      "end": "2026-12-04T23:27:20-05:00"
+    },
+    {
+      "start": "2026-12-04T23:35:36-05:00",
+      "end": "2026-12-06T01:09:13-05:00"
+    },
+    {
+      "start": "2026-12-08T19:25:27-05:00",
+      "end": "2026-12-08T21:35:06-05:00"
+    },
+    {
+      "start": "2026-12-09T06:08:17-05:00",
+      "end": "2026-12-10T00:14:22-05:00"
+    },
+    {
+      "start": "2026-12-10T13:42:36-05:00",
+      "end": "2026-12-12T00:56:03-05:00"
+    },
+    {
+      "start": "2026-12-12T11:35:18-05:00",
+      "end": "2026-12-12T15:26:30-05:00"
+    }
+  ],
+  "review_hours": 128.952,
+  "expanded_csv_sha256": null,
+  "statement": "Every verdict in this record was recorded before any review-settled figure of the run was computed."
+}
