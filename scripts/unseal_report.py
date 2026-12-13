@@ -4,6 +4,7 @@ Usage:
   python scripts/unseal_report.py --sealed-dir GRADING_ROOT/_sealed [--grading-evidence PATH]
          --worker LABEL=PATH [--worker LABEL=PATH ...] --template PATH
          --packet-dir D --second-look-dir D2 [--blind-check-dir D3] [every other scripts/run_report.py option]
+         [--judge-queue-dir runs/reviews/<run-id>-judge-queue [--judge-queue-evidence PATH]]
 
 The sealed results of the grading job are opened here and nowhere else. The step refuses
 unless, in this order:
@@ -32,6 +33,13 @@ the circuit breaker, the claims, the disagreement rate (the breaker's combined d
 and low-confidence rates, pre-registration section 7), the queue volume by tag, and the LLM
 means and paired differences per worker. The resolution rate stays not available until
 queue dispositions are recorded; no disposition changes any figure here.
+
+With --judge-queue-dir, the step also reports the recorded queue dispositions (written by
+scripts/judge_queue.py record) as counts per value and the resolution rate. It refuses unless
+the dispositions evidence file is committed (default
+docs/evidence/grading/judge-queue-2026-11-21.json in --repo), dispositions.csv in that folder
+hashes to it, the evidence names this run and the sealed queue.json, and its unit ids and
+values fit the recomputed queue; that refusal is a refusal of the whole step.
 
 Exit codes: 0 report printed, 3 refused, bad arguments included (nothing from the sealed folder
 is printed).
@@ -71,6 +79,8 @@ gs = gj.gs
 
 EXIT_OK, EXIT_REFUSED = 0, 3
 EVIDENCE_DEFAULT = pathlib.Path("docs") / "evidence" / "grading" / gc.EVIDENCE_FILE
+JUDGE_QUEUE_EVIDENCE_DEFAULT = pathlib.Path("docs") / "evidence" / "grading" / "judge-queue-2026-11-21.json"
+RESOLUTION_KEY = "resolution rate"
 SEALED_NAMES: tuple[str, ...] = (*gc.PLAN_FILES, *gc.RESULT_FILES)
 RESOLUTION_NOT_AVAILABLE = {
     "resolution rate": ("no queue disposition is recorded yet; dispositions go in runs/reviews/<run-id>-judge-queue/, "
@@ -244,6 +254,17 @@ def _mean_difference(figure: Mapping[str, Any], dim: str) -> dict[str, Any]:
     return dict((per.get(dim) or {}).get("mean_difference") or {})
 
 
+def resolution_line(res: Mapping[str, Any]) -> str:
+    """The one report line for recorded queue dispositions: counts only, never a unit."""
+    r = res["resolution"]
+    rate = (f"{r['disposed']} of 0 (undefined)" if r["rate"] is None
+            else f"{r['disposed']} of {r['queue_items']} ({r['rate']:.4f})")
+    counts = ", ".join(f"{v} {n}" for v, n in res["counts"].items())
+    return (f"  resolution rate: {rate}; counts per value: {counts}, undisposed {res['undisposed']} "
+            f"(dispositions evidence {res['evidence_file']} sha256 {res['evidence_sha256']}; "
+            f"no disposition changes any figure)")
+
+
 def judge_lines(block: Mapping[str, Any]) -> list[str]:
     agg, names = block["aggregates"], block["names"]
     gate, br = agg["gate"], agg["breaker"]
@@ -282,6 +303,8 @@ def judge_lines(block: Mapping[str, Any]) -> list[str]:
     q = agg["queue_counts"]
     lines.append(f"  disagreement queue: {q['items']} item(s) of {block['units']} graded unit(s); by tag "
                  + ", ".join(f"{t} {n}" for t, n in q["by_tag"].items()))
+    if block.get("resolution"):
+        lines.append(resolution_line(block["resolution"]))
     lines.append("  LLM means per worker, all cases, primary reading (conditional on a parsed worker output):")
     for model, per_subset in sorted(agg["means"].items()):
         cells = []
@@ -303,9 +326,12 @@ def judge_lines(block: Mapping[str, Any]) -> list[str]:
 
 
 def judge_block(checks: Any, workers: Sequence[Any], *, sealed_dir: Any, evidence_path: pathlib.Path,
-                repo: pathlib.Path, resamples: int = gs.BOOTSTRAP_RESAMPLES) -> dict[str, Any]:
+                repo: pathlib.Path, resamples: int = gs.BOOTSTRAP_RESAMPLES, judge_queue_dir: Any = None,
+                judge_queue_evidence: Any = None) -> dict[str, Any]:
     """Every check of steps 2 to 6, then the block run_report prints. Called by
-    run_report.build_report only when both freeze checks pass."""
+    run_report.build_report only when both freeze checks pass. With judge_queue_dir, the
+    recorded queue dispositions are checked against the recomputed queue and reported as
+    counts and the resolution rate; without it, the resolution rate stays not available."""
     if not checks.passed:  # build_report never calls it then; a second guard all the same
         raise Refused("both run-report freeze checks must pass before the sealed folder is opened")
     evidence, evidence_sha = committed_evidence(repo, evidence_path)
@@ -313,6 +339,17 @@ def judge_block(checks: Any, workers: Sequence[Any], *, sealed_dir: Any, evidenc
     folder = check_sealed_files(sealed_dir, evidence, repo)
     got = recompute(folder, evidence, resamples=resamples)
     agg = got["aggregates"]
+    resolution = None
+    still = dict(RESOLUTION_NOT_AVAILABLE)
+    if judge_queue_dir is not None:
+        jq = _load("judge_queue")
+        queue_evidence = (pathlib.Path(judge_queue_evidence) if judge_queue_evidence is not None
+                          else repo / JUDGE_QUEUE_EVIDENCE_DEFAULT)
+        run_id = str((getattr(checks.record, "meta", None) or {}).get("run_id") or "")
+        resolution = jq.resolution_block(
+            got["queue"], judge_queue_dir, queue_evidence, repo,
+            queue_sha256=str(evidence["sealed"]["files"][gc.SEALED_QUEUE]), run=run_id)
+        still.pop(RESOLUTION_KEY)
     block = {
         "evidence_file": evidence_path.name, "evidence_sha256": evidence_sha,
         "sealed_files": dict(evidence["sealed"]["files"]), "bootstrap_seed": evidence["seeds"]["bootstrap"],
@@ -321,8 +358,8 @@ def judge_block(checks: Any, workers: Sequence[Any], *, sealed_dir: Any, evidenc
         "disagreement": {"pair_rate": agg["breaker"]["pair_rate"],
                          "generation_rate": agg["breaker"]["generation_rate"]},
         "queue_volume": agg["queue_counts"]["items"],
-        "resolution": None,
-        "still_not_available": dict(RESOLUTION_NOT_AVAILABLE),
+        "resolution": resolution,
+        "still_not_available": still,
     }
     block["text"] = judge_lines(block)
     return block
@@ -336,6 +373,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--sealed-dir", required=True, help="the grading job's sealed folder, named _sealed")
     p.add_argument("--grading-evidence", default=None,
                    help=f"the committed grading evidence file (default {EVIDENCE_DEFAULT.as_posix()} in --repo)")
+    p.add_argument("--judge-queue-dir", default=None,
+                   help="the judge queue folder holding dispositions.csv (scripts/judge_queue.py record); "
+                        "when given, the resolution rate and counts per value are reported")
+    p.add_argument("--judge-queue-evidence", default=None,
+                   help=f"the committed dispositions evidence file (default "
+                        f"{JUDGE_QUEUE_EVIDENCE_DEFAULT.as_posix()} in --repo); used with --judge-queue-dir")
     return p
 
 
@@ -346,9 +389,12 @@ def main(argv: Sequence[str] | None = None, *, resamples: int = gs.BOOTSTRAP_RES
 
     def judge(checks: Any, workers: Sequence[Any]) -> dict[str, Any]:
         return judge_block(checks, workers, sealed_dir=args.sealed_dir, evidence_path=evidence_path, repo=repo,
-                           resamples=resamples)
+                           resamples=resamples, judge_queue_dir=args.judge_queue_dir,
+                           judge_queue_evidence=args.judge_queue_evidence)
 
     try:
+        if args.judge_queue_evidence is not None and args.judge_queue_dir is None:
+            raise Refused("--judge-queue-evidence needs --judge-queue-dir")
         workers = [rr.LogInput(label, path, rr.read_log(path, f"worker {label}"), "worker")
                    for label, path in args.worker]
         template = rr.LogInput("template", args.template, rr.read_log(args.template, "template"), "template")

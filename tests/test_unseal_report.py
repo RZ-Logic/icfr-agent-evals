@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import gradingfactory as gf
 import pytest
 from test_run_report import (  # noqa: F401 - fixtures used by name
-    LATER, _package_checks_pass, _small_eval_logs_allowed, base_log, commit_second, git, rf, small,
+    LATER, RUN_ID, _package_checks_pass, _small_eval_logs_allowed, base_log, commit_second, git, rf, small,
     small_items, small_logs, small_scored)
 
 ur = gf.load_script("unseal_report")
@@ -233,3 +233,203 @@ def test_run_report_without_the_unseal_step_still_lists_the_judge_items(small, s
     _, payload = report(small, workers, template)
     assert payload["withheld"] is False and "judge" not in payload
     assert set(JUDGE_ITEMS) <= set(payload["not_available"])
+
+
+# --- The recorded judge queue (--judge-queue-dir) -----------------------------------------------
+
+jq = gf.load_script("judge_queue")
+REVIEWER, DISPOSED_ON = "Test Reviewer", "2026-12-01"
+
+
+def _sealed_queue(u) -> list[dict]:
+    return json.loads((u.sealed / gc.SEALED_QUEUE).read_text(encoding="utf-8"))["items"]
+
+
+def _disposition_rows(items, choose) -> list[dict[str, str]]:
+    """Rows of a dispositions sheet: choose(index, item) gives a value or ''."""
+    rows = []
+    for i, item in enumerate(items):
+        d = choose(i, item)
+        rows.append({"unit_id": item["unit_id"], "tags": jq.LIST_SEP.join(item["tags"]),
+                     "allowed_dispositions": jq.LIST_SEP.join(item["allowed_dispositions"]), "disposition": d,
+                     "disposition_note": "note, with a comma" if d else "", "disposed_by": REVIEWER if d else "",
+                     "disposed_on": DISPOSED_ON if d else ""})
+    return rows
+
+
+def _first_allowed_on_even(i, item) -> str:
+    return item["allowed_dispositions"][0] if i % 2 == 0 else ""
+
+
+def write_record(u, rows, *, evidence_rows=None, commit=True, **fields) -> SimpleNamespace:
+    """dispositions.csv in a queue folder beside the packet, and its evidence in the repo
+    (committed unless commit is False). evidence_rows gives the evidence's counts from other
+    rows than the ones written, for a mismatch; fields override evidence fields. The run is
+    the frozen record's run id, as judge_queue.py record writes it."""
+    folder = u.env.packet.parent / f"{gc.RUN_LABEL}{jq.QUEUE_DIR_SUFFIX}"
+    folder.mkdir(exist_ok=True)
+    data = jq.csv_bytes(rows)
+    (folder / jq.RECORD_FILE).write_bytes(data)
+    t = jq.tally([r["disposition"] for r in (rows if evidence_rows is None else evidence_rows)])
+    assert rf.load_frozen_record(str(u.env.packet)).meta["run_id"] == RUN_ID
+    body = {"evidence": jq.EVIDENCE_KIND, "run": RUN_ID, "queue_items": t["resolution"]["queue_items"],
+            "queue_json_sha256": u.evidence["sealed"]["files"][gc.SEALED_QUEUE], "queue_meta_sha256": "0" * 64,
+            "dispositions_csv_sha256": gc.sha256_bytes(data), "counts": t["counts"], "undisposed": t["undisposed"],
+            "resolution": t["resolution"], "reviewer": REVIEWER, "first_disposed_on": DISPOSED_ON,
+            "last_disposed_on": DISPOSED_ON, "recorded_on": DISPOSED_ON, "statement": jq.STATEMENT, **fields}
+    path = u.env.repo / ur.JUDGE_QUEUE_EVIDENCE_DEFAULT
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(gc.canonical_bytes(body))
+    if commit:
+        git(u.env.repo, "add", ur.JUDGE_QUEUE_EVIDENCE_DEFAULT.as_posix())
+        git(u.env.repo, "commit", "-q", "-m", "Judge queue dispositions", when=LATER)
+    return SimpleNamespace(folder=folder, path=path, body=body, rows=rows, tally=t)
+
+
+def test_the_default_evidence_path_is_the_judge_queue_default():
+    assert ur.JUDGE_QUEUE_EVIDENCE_DEFAULT == jq.EVIDENCE_DEFAULT
+
+
+def test_without_the_flag_the_output_is_unchanged_and_with_it_one_line_is_added(unsealed, capsys, tmp_path):
+    items = _sealed_queue(unsealed)
+    rec = write_record(unsealed, _disposition_rows(items, _first_allowed_on_even))
+    plain_json, flag_json = tmp_path / "plain.json", tmp_path / "flag.json"
+    plain = run(unsealed, capsys, "--json", str(plain_json))
+    flagged = run(unsealed, capsys, "--judge-queue-dir", str(rec.folder), "--json", str(flag_json))
+    assert plain.code == flagged.code == ur.EXIT_OK, (plain.err, flagged.err)
+
+    # Without the flag: the resolution rate is still not available and no resolution line is printed.
+    na = plain.out.split("== Not available", 1)[1]
+    assert "  resolution rate: not available" in na
+    assert "\n  resolution rate: " + str(rec.tally["resolution"]["disposed"]) not in plain.out
+    pp = json.loads(plain_json.read_text(encoding="utf-8"))
+    assert pp["judge"]["resolution"] is None and ur.RESOLUTION_KEY in pp["not_available"]
+
+    # With the flag: exactly one line is added after the queue line and the not-available entry goes.
+    want = jq.resolution_block(items, rec.folder, rec.path, unsealed.env.repo)
+    line = ur.resolution_line(want)
+    disposed, n = rec.tally["resolution"]["disposed"], len(items)
+    assert line.startswith(f"  resolution rate: {disposed} of {n} ({disposed / n:.4f}); counts per value: ")
+    assert jq.rate_text(want["resolution"]) in line
+    assert f"undisposed {n - disposed} (dispositions evidence {rec.path.name} sha256 {gc.sha256_file(rec.path)}" in line
+    for v in jq.ALL_DISPOSITIONS:
+        assert f"{v} {rec.tally['counts'][v]}" in line
+    plain_lines, flag_lines = plain.out.splitlines(), flagged.out.splitlines()
+    at = next(i for i, x in enumerate(flag_lines) if x.startswith("  disagreement queue: "))
+    assert flag_lines[at + 1] == line
+    rebuilt = flag_lines[:at + 1] + flag_lines[at + 2:]
+    na_line = next(x for x in plain_lines if x.startswith("  resolution rate: not available"))
+    assert [x for x in plain_lines if x != na_line] == rebuilt
+    assert REVIEWER not in flagged.out and "note, with a comma" not in flagged.out
+    for item in items:
+        assert item["unit_id"] not in line
+
+    fp = json.loads(flag_json.read_text(encoding="utf-8"))
+    assert fp["judge"]["resolution"] == want
+    assert ur.RESOLUTION_KEY not in fp["not_available"]
+    assert fp["judge"]["aggregates"] == pp["judge"]["aggregates"]
+    assert {k: v for k, v in fp.items() if k != "judge" and k != "not_available"} == \
+        {k: v for k, v in pp.items() if k != "judge" and k != "not_available"}
+
+
+def test_an_evidence_path_can_be_given(unsealed, capsys, tmp_path):
+    items = _sealed_queue(unsealed)
+    rec = write_record(unsealed, _disposition_rows(items, lambda i, item: item["allowed_dispositions"][-1]))
+    other = unsealed.env.repo / "docs" / "evidence" / "grading" / "judge-queue-other.json"
+    other.write_bytes(rec.path.read_bytes())
+    git(unsealed.env.repo, "add", "docs/evidence/grading/judge-queue-other.json")
+    git(unsealed.env.repo, "commit", "-q", "-m", "Other evidence", when=LATER)
+    rec.path.unlink()   # the default is gone, so only the given path can pass
+    r = run(unsealed, capsys, "--judge-queue-dir", str(rec.folder), "--judge-queue-evidence", str(other))
+    assert r.code == ur.EXIT_OK, r.err
+    assert f"  resolution rate: {len(items)} of {len(items)} (1.0000); " in r.out
+    assert f"dispositions evidence {other.name} sha256 " in r.out
+
+
+def test_an_evidence_path_without_a_queue_folder_is_refused(unsealed, capsys, tmp_path):
+    r = run(unsealed, capsys, "--judge-queue-evidence", str(tmp_path / "judge-queue.json"))
+    assert r.code == ur.EXIT_REFUSED and r.out == ""
+    assert "--judge-queue-evidence needs --judge-queue-dir" in r.err
+
+
+def _uncommitted(u, items):
+    write_record(u, _disposition_rows(items, _first_allowed_on_even), commit=False)
+    return "is not committed"
+
+
+def _changed_after_commit(u, items):
+    rec = write_record(u, _disposition_rows(items, _first_allowed_on_even))
+    rec.path.write_bytes(rec.path.read_bytes() + b"\n")
+    return "differs from the HEAD commit"
+
+
+def _csv_changed(u, items):
+    rec = write_record(u, _disposition_rows(items, _first_allowed_on_even))
+    rows = _disposition_rows(items, lambda i, item: item["allowed_dispositions"][0])
+    (rec.folder / jq.RECORD_FILE).write_bytes(jq.csv_bytes(rows))
+    return f"{jq.RECORD_FILE} does not match the SHA-256"
+
+
+def _csv_missing(u, items):
+    rec = write_record(u, _disposition_rows(items, _first_allowed_on_even))
+    (rec.folder / jq.RECORD_FILE).unlink()
+    return f"{jq.RECORD_FILE} is missing"
+
+
+def _ids_differ(u, items):
+    write_record(u, _disposition_rows(items, _first_allowed_on_even)[1:])
+    return "are not the recomputed queue's, in order"
+
+
+def _value_not_allowed(u, items):
+    bad = next(i for i, item in enumerate(items) if gs.DISPOSITIONS_WITH_CALIBRATOR[0]
+               not in item["allowed_dispositions"])
+    write_record(u, _disposition_rows(items, lambda i, item: gs.DISPOSITIONS_WITH_CALIBRATOR[0] if i == bad else ""))
+    return "not allowed for their recomputed queue item"
+
+
+def _counts_differ(u, items):
+    rows = _disposition_rows(items, _first_allowed_on_even)
+    write_record(u, rows, evidence_rows=_disposition_rows(items, lambda i, item: ""))
+    return "differ from what dispositions.csv gives"
+
+
+def _another_queue_build(u, items):
+    write_record(u, _disposition_rows(items, _first_allowed_on_even), queue_json_sha256="0" * 64)
+    return "the dispositions evidence was made from another queue"
+
+
+def _another_run(u, items):
+    write_record(u, _disposition_rows(items, _first_allowed_on_even), run="OTHER-RUN")
+    return "the dispositions evidence names another run than the frozen record"
+
+
+def _another_kind(u, items):
+    rec = write_record(u, _disposition_rows(items, _first_allowed_on_even), commit=False)
+    body = dict(rec.body, evidence="full-run grading")
+    rec.path.write_bytes(gc.canonical_bytes(body))
+    git(u.env.repo, "add", ur.JUDGE_QUEUE_EVIDENCE_DEFAULT.as_posix())
+    git(u.env.repo, "commit", "-q", "-m", "Wrong evidence", when=LATER)
+    return f"is not a {jq.EVIDENCE_KIND} evidence file"
+
+
+@pytest.mark.parametrize("breaks", [_uncommitted, _changed_after_commit, _csv_changed, _csv_missing, _ids_differ,
+                                    _value_not_allowed, _counts_differ, _another_queue_build, _another_run,
+                                    _another_kind])
+def test_a_bad_dispositions_record_refuses_the_whole_step(unsealed, capsys, breaks):
+    items = _sealed_queue(unsealed)
+    assert items, "the synthetic run must queue items"
+    message = breaks(unsealed, items)
+    folder = unsealed.env.packet.parent / f"{gc.RUN_LABEL}{jq.QUEUE_DIR_SUFFIX}"
+    r = run(unsealed, capsys, "--judge-queue-dir", str(folder))
+    assert r.code == ur.EXIT_REFUSED and r.out == ""
+    assert r.err.startswith("REFUSED: ") and message in r.err
+    for item in items:
+        assert item["unit_id"] not in r.err
+    assert "Judge results" not in r.err and "mockllm/" not in r.err
+
+
+def test_a_missing_dispositions_evidence_is_refused(unsealed, capsys, tmp_path):
+    r = run(unsealed, capsys, "--judge-queue-dir", str(tmp_path / "no-queue"))
+    assert r.code == ur.EXIT_REFUSED and r.out == ""
+    assert "the dispositions evidence file" in r.err and "is missing" in r.err
