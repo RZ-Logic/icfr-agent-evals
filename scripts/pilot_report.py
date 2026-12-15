@@ -44,7 +44,7 @@ file, and every file it lists must hash to it. The manifest is --review-manifest
 default docs/evidence/reviews/<run-id>-manifest.json in this repo. The freeze commit is
 checked too (freeze_commit_gaps): the one commit on HEAD's history that touches the
 manifest (at docs/evidence/reviews/<run-id>-manifest.json, in a full clone) must change
-the manifest alone, hold it byte for byte, carry the reviewer's trailer with a freeze
+the manifest alone (or, for a commit decision D-R26 names, only the files it lists), hold it byte for byte, carry the reviewer's trailer with a freeze
 date not after the commit, and be an ancestor of HEAD, the settlement commit (section 8;
 its age is not checked here, only by the second look); --freeze-commit, if given, must
 name it. The package-hash check of
@@ -344,7 +344,8 @@ def freeze_commit_gaps(repo: Path, mpath: Path, mbytes: bytes, man: dict,
     commit is the one commit on HEAD's history that touches that path: a manifest changed
     again after its freeze is refused, since a frozen manifest is never re-frozen (a
     correction goes to an amendment, section 8). `freeze_commit`, when given, must name that
-    same commit. The freeze commit must change the manifest alone (no merge, no other file),
+    same commit. The freeze commit must change the manifest alone (no merge, no other file; a commit
+    review_freeze.FREEZE_COMMIT_EXCEPTIONS names may change the files it lists, decision D-R26),
     hold it byte for byte, carry the reviewer's trailer in its closing trailer block with a
     freeze date not after the commit (review_freeze.check_freeze_commit, with no minimum
     age: settlement may follow the freeze at once), and `git merge-base --is-ancestor` must
@@ -385,7 +386,12 @@ def freeze_commit_gaps(repo: Path, mpath: Path, mbytes: bytes, man: dict,
         gaps.append(f"freeze commit {full[:12]} is a merge; the manifest is frozen in a commit of its own")
     files = _git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", full)
     changed = sorted(set(files.stdout.decode("utf-8", errors="replace").splitlines()) - {""})
-    if len(parents) <= 2 and [c.lower() for c in changed] != [rel.lower()]:
+    # Decision D-R26: a freeze commit review_freeze.FREEZE_COMMIT_EXCEPTIONS names by full hash
+    # may change the files it lists beside the manifest, and nothing else.
+    exception = rf.freeze_commit_exception(full) or {}
+    allowed = sorted({rel.lower(), *(p.lower() for p in exception.get("also_changes", ()))})
+    lowered = sorted(c.lower() for c in changed)
+    if len(parents) <= 2 and lowered != [rel.lower()] and not (exception and lowered == allowed):
         gaps.append(f"freeze commit {full[:12]} changes {changed}, not the manifest alone")
     more, _when = rf.check_freeze_commit(mbytes, man, repo=str(repo), sha=full, rel_path=rel,
                                          now=datetime.now(timezone.utc), min_gap=None)
@@ -1209,8 +1215,9 @@ def parser() -> argparse.ArgumentParser:
                         "section 8 check (see --freeze-commit)")
     p.add_argument("--freeze-commit", default=None, metavar="SHA",
                    help="the commit that froze the record's manifest; checked against the one commit on HEAD's "
-                        "history that touches the manifest, which must change the manifest alone, hold it, carry "
-                        "the reviewer's trailer and be an ancestor of HEAD; optional; needs --review-record")
+                        "history that touches the manifest, which must change the manifest alone (decision D-R26 "
+                        "names one exception), hold it, carry the reviewer's trailer and be an ancestor of HEAD; "
+                        "optional; needs --review-record")
     p.add_argument("--review-manifest", default=None, metavar="MANIFEST",
                    help="the record's freeze manifest (default: docs/evidence/reviews/<run-id>-manifest.json in "
                         "this repo, the only path the section 8 freeze-commit check accepts); needs --review-record")

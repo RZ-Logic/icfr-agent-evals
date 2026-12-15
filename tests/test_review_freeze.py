@@ -544,7 +544,7 @@ def _git(monkeypatch, env, *, hours=49, message=None, blob=None):
 
     def fake(repo, sha, path):
         calls.append((repo, sha, path))
-        return when, msg, man.read_bytes() if blob is None else blob
+        return "f" * 40, when, msg, man.read_bytes() if blob is None else blob
 
     monkeypatch.setattr(rf, "git_commit_info", fake)
     monkeypatch.setattr(rf, "_utcnow", lambda: datetime(2026, 11, 12, 12, 0, tzinfo=timezone.utc))
@@ -607,6 +607,54 @@ def test_closing_block_accepts_reviewer_line_beside_attribution(message):
 ])
 def test_closing_block_refuses_anything_else(message):
     assert not rf.closing_block_holds_trailer(message, _WANT)
+
+
+@pytest.mark.parametrize("message", [
+    f"Freeze\n\n{_WANT}\n\n{_CO}\n",                       # the layout of the 2026-11-21 run's freeze commit
+    f"Freeze\n\n{_WANT}\n\n{_CO}\n\n",                    # as `git show -s --format=%B` prints it
+    f"Freeze\r\n\r\n{_WANT}\r\n\r\n{_CO}\r\n",
+    f"Freeze\n\n{_WANT}\n{_CO}\n\n{_CO}\n",
+    f"Freeze\n\n{_WANT}\n \t\n{_CO}\n",                    # a line of spaces and tabs is blank to git
+])
+def test_d_r26_accepts_reviewer_line_before_attribution_paragraph(message):
+    assert rf.reviewer_line_before_attribution(message, _WANT)
+    assert not rf.closing_block_holds_trailer(message, _WANT)
+
+
+@pytest.mark.parametrize("message", [
+    f"Freeze\n\n{_WANT}\n",                                 # no attribution paragraph after it
+    f"{_WANT}\n\n{_CO}\n\nmore text\n",
+    f"Freeze\n\n{_WANT}\n\n{_CO}\nsee the record\n",
+    f"Freeze\n\n{_WANT}\nmore text\n\n{_CO}\n",
+    f"Freeze\n\n{_WANT}\n\nmore text\n\n{_CO}\n",              # not the paragraph right before
+    f"Freeze\n\n{_WANT}\n{_WANT}\n\n{_CO}\n",
+    "Freeze\n\nReviewed-by: someone else, 2026-11-11\n\n" + _CO + "\n",
+    f"Freeze, with {_WANT} quoted\n\n{_CO}\n",
+    f"Freeze\n\n{_WANT}\n\nSigned-off-by: Rizwan Ahmed <r@example.com>\n",
+    f"Freeze\n\n{_WANT}\n\n\n\nnot an attribution\n",
+    "",
+])
+def test_d_r26_refuses_anything_else(message):
+    assert not rf.reviewer_line_before_attribution(message, _WANT)
+
+
+def _check_with(monkeypatch, full, message):
+    monkeypatch.setattr(rf, "git_commit_info", lambda repo, sha, path: (
+        full, "2026-11-10T11:00:00+00:00", message, b"{}"))
+    gaps, _ = rf.check_freeze_commit(b"{}", {"reviewer": "Rizwan Ahmed", "freeze_date": "2026-11-11"}, repo=".",
+                                     sha=full[:7], rel_path="m.json",
+                                     now=datetime(2026, 11, 20, tzinfo=timezone.utc))
+    return gaps
+
+
+def test_d_r26_split_trailer_passes_only_for_the_named_commit(monkeypatch):
+    split = f"Freeze\n\n{_WANT}\n\n{_CO}\n"
+    named = "e7cf91d90ef385486a63218fbcffee165f1d91d8"
+    assert _check_with(monkeypatch, named, split) == []
+    assert any("closing trailer block" in g for g in _check_with(monkeypatch, "a" * 40, split))
+    assert any("closing trailer block" in g
+               for g in _check_with(monkeypatch, named, f"Freeze\n\nReviewed-by: someone else, 2026-11-11\n\n{_CO}\n"))
+    assert _check_with(monkeypatch, "a" * 40, f"Freeze\n\n{_WANT}\n{_CO}\n") == []
 
 
 def test_draw_accepts_attribution_after_reviewer_line(tmp_path, monkeypatch, capsys):
@@ -1067,7 +1115,7 @@ def test_freeze_refuses_future_dates(tmp_path, monkeypatch, capsys):
     assert "ends after the time of this freeze" in capsys.readouterr().err
     assert not mdir(env).exists()
     monkeypatch.setattr(rf, "git_commit_info", lambda repo, sha, path: (
-        "2026-11-10T11:00:00+00:00", "x\n\nReviewed-by: A, 2026-11-20\n", b"{}"))
+        "f" * 40, "2026-11-10T11:00:00+00:00", "x\n\nReviewed-by: A, 2026-11-20\n", b"{}"))
     gaps, _ = rf.check_freeze_commit(b"{}", {"reviewer": "A", "freeze_date": "2026-11-20"}, repo=".",
                                      sha="abcdef1", rel_path="m.json",
                                      now=datetime(2026, 11, 20, tzinfo=timezone.utc))

@@ -238,3 +238,103 @@ def test_settlement_has_no_minimum_age(repo):
     freeze(repo, f"Freeze review record\n\n{TRAILER}\n")
     gaps, _ = check(repo)
     assert not any("48 hours" in g for g in gaps)
+
+
+# Decision D-R26 (2026-12-14): a freeze commit named by full hash in
+# review_freeze.FREEZE_COMMIT_EXCEPTIONS may hold the reviewer's line one paragraph before a
+# closing paragraph of attribution lines, and may change the files it lists beside the
+# manifest. Every other commit keeps the section 8 rule.
+SPLIT = f"Freeze review record\n\n{TRAILER}\n\n{CO}\n"
+
+
+def freeze_with(repo: Path, message: str, *extra: str) -> str:
+    write_manifest(repo)
+    for name in extra:
+        (repo / name).write_text("row\n", encoding="utf-8")
+    git(repo, "add", REL, *extra)
+    git(repo, "commit", "-q", "-m", message)
+    return git(repo, "rev-parse", "HEAD")
+
+
+def named(monkeypatch, sha: str, **entry) -> None:
+    rf = pr.load_review_freeze()
+    value = {"decision": "D-R26", "reviewer_line_before_attribution_paragraph": True,
+             "also_changes": ("DEVIATIONS.md",)}
+    value.update(entry)
+    monkeypatch.setattr(rf, "FREEZE_COMMIT_EXCEPTIONS", {sha: value})
+
+
+def test_the_recorded_exception_names_the_evaluation_freeze_commit():
+    rf = pr.load_review_freeze()
+    entry = rf.freeze_commit_exception("e7cf91d90ef385486a63218fbcffee165f1d91d8")
+    assert entry is not None and entry["decision"] == "D-R26"
+    assert tuple(entry["also_changes"]) == ("DEVIATIONS.md",)
+    assert list(rf.FREEZE_COMMIT_EXCEPTIONS) == ["e7cf91d90ef385486a63218fbcffee165f1d91d8"]
+    assert rf.freeze_commit_exception("e7cf91d") is None  # a full hash only
+
+
+def test_split_trailer_and_extra_file_refuse_without_the_exception(repo):
+    freeze_with(repo, SPLIT, "DEVIATIONS.md")
+    gaps, _ = check(repo)
+    assert any("closing trailer block" in g for g in gaps)
+    assert any("not the manifest alone" in g for g in gaps)
+
+
+def test_split_trailer_and_listed_file_pass_for_the_named_commit(repo, monkeypatch):
+    sha = freeze_with(repo, SPLIT, "DEVIATIONS.md")
+    named(monkeypatch, sha)
+    later_commit(repo)
+    assert check(repo) == ([], sha)
+    assert check(repo, sha[:7]) == ([], sha)
+
+
+def test_the_named_commit_may_still_hold_the_manifest_alone(repo, monkeypatch):
+    sha = freeze_with(repo, SPLIT)
+    named(monkeypatch, sha)
+    assert check(repo) == ([], sha)
+
+
+def test_the_named_commit_refuses_a_file_it_does_not_list(repo, monkeypatch):
+    sha = freeze_with(repo, SPLIT, "DEVIATIONS.md", "other.txt")
+    named(monkeypatch, sha)
+    gaps, _ = check(repo)
+    assert any("not the manifest alone" in g for g in gaps)
+
+
+def test_the_named_commit_still_refuses_another_reviewer(repo, monkeypatch):
+    sha = freeze_with(repo, f"Freeze\n\nReviewed-by: Someone Else, {DAY}\n\n{CO}\n", "DEVIATIONS.md")
+    named(monkeypatch, sha)
+    gaps, _ = check(repo)
+    assert any("closing trailer block" in g for g in gaps)
+
+
+def test_the_named_commit_refuses_text_in_the_closing_paragraph(repo, monkeypatch):
+    sha = freeze_with(repo, f"Freeze\n\n{TRAILER}\n\n{CO}\nsee the record\n", "DEVIATIONS.md")
+    named(monkeypatch, sha)
+    gaps, _ = check(repo)
+    assert any("closing trailer block" in g for g in gaps)
+
+
+def test_an_exception_without_the_trailer_flag_keeps_the_trailer_rule(repo, monkeypatch):
+    sha = freeze_with(repo, SPLIT, "DEVIATIONS.md")
+    named(monkeypatch, sha, reviewer_line_before_attribution_paragraph=False)
+    gaps, _ = check(repo)
+    assert any("closing trailer block" in g for g in gaps)
+    assert not any("not the manifest alone" in g for g in gaps)
+
+
+def test_the_draw_check_resolves_a_short_hash_to_the_named_commit(repo, monkeypatch):
+    """The draw passes the hash as typed; git_commit_info must look the exception up by the
+    full hash git prints, so a short hash of the named commit passes and nothing else does."""
+    sha = freeze_with(repo, SPLIT, "DEVIATIONS.md")
+    named(monkeypatch, sha)
+    rf = pr.load_review_freeze()
+    mbytes = (repo / REL).read_bytes()
+    man = json.loads(mbytes)
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    gaps, _ = rf.check_freeze_commit(mbytes, man, repo=str(repo), sha=sha[:7], rel_path=REL, now=now, min_gap=None)
+    assert gaps == []
+    monkeypatch.setattr(rf, "FREEZE_COMMIT_EXCEPTIONS", {sha[:7]: rf.FREEZE_COMMIT_EXCEPTIONS[sha]})
+    gaps, _ = rf.check_freeze_commit(mbytes, man, repo=str(repo), sha=sha[:7], rel_path=REL, now=now, min_gap=None)
+    assert any("closing trailer block" in g for g in gaps)

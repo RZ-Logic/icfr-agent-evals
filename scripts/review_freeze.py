@@ -878,6 +878,51 @@ def closing_block_holds_trailer(message: str, want: str) -> bool:
     return all(line == want or _CO_AUTHOR.fullmatch(line) for line in block)
 
 
+# Decision D-R26 (2026-12-14): freeze commits made with a known format slip, named by full
+# hash, so the rule for every other commit stays as section 8 states it. The 2026-11-21
+# evaluation run's freeze commit puts a blank line between its Reviewed-by line and its
+# Co-Authored-By line, and it adds the DEVIATIONS.md row that discloses how that freeze ran
+# beside the manifest. Both are disclosed in DEVIATIONS.md; no verdict, manifest byte or
+# freeze time changes.
+FREEZE_COMMIT_EXCEPTIONS: dict[str, dict[str, Any]] = {
+    "e7cf91d90ef385486a63218fbcffee165f1d91d8": {
+        "decision": "D-R26",
+        "reviewer_line_before_attribution_paragraph": True,
+        "also_changes": ("DEVIATIONS.md",),
+    },
+}
+
+
+def freeze_commit_exception(full_sha: str) -> dict[str, Any] | None:
+    """The D-R26 exception recorded for this full commit hash, or None."""
+    return FREEZE_COMMIT_EXCEPTIONS.get((full_sha or "").strip().lower())
+
+
+def _paragraphs(message: str) -> list[list[str]]:
+    """The message's paragraphs, split on lines that hold only spaces and tabs, as git counts it."""
+    out: list[list[str]] = [[]]
+    for line in (line.rstrip("\r") for line in message.rstrip("\r\n").split("\n")):
+        if line.strip(" \t"):
+            out[-1].append(line)
+        elif out[-1]:
+            out.append([])
+    return [p for p in out if p]
+
+
+def reviewer_line_before_attribution(message: str, want: str) -> bool:
+    """Decision D-R26: the message's last paragraph holds only Co-Authored-By attribution
+    lines, and the paragraph right before it is a closing trailer block in the D-R16 sense
+    (`want` exactly once, any other line an attribution). Accepted only for a commit that
+    FREEZE_COMMIT_EXCEPTIONS names."""
+    paras = _paragraphs(message)
+    if len(paras) < 2:
+        return False
+    last, before = paras[-1], paras[-2]
+    if not all(_CO_AUTHOR.fullmatch(line) for line in last):
+        return False
+    return before.count(want) == 1 and all(line == want or _CO_AUTHOR.fullmatch(line) for line in before)
+
+
 def _write_json(path: Path, payload: Any) -> None:
     rs.write_lf(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
 
@@ -955,18 +1000,19 @@ def freeze(packet_dir: str, filled: str, runs: Sequence[tuple[str, str]], *, rev
 
 # --- Freeze commit checks -------------------------------------------------------------------
 
-def git_commit_info(repo: str, sha: str, path: str) -> tuple[str, str, bytes | None]:
-    """(committer ISO time, message, the file's bytes at that commit or None). The only git
-    reader in this script; it runs `git show` and nothing else."""
-    head = subprocess.run(["git", "-C", repo, "show", "-s", "--format=%cI%n%B", sha], capture_output=True,
+def git_commit_info(repo: str, sha: str, path: str) -> tuple[str, str, str, bytes | None]:
+    """(full commit hash, committer ISO time, message, the file's bytes at that commit or
+    None). The only git reader in this script; it runs `git show` and nothing else."""
+    head = subprocess.run(["git", "-C", repo, "show", "-s", "--format=%H%n%cI%n%B", sha], capture_output=True,
                           check=False, timeout=60)
     if head.returncode != 0:
         raise Refused(f"git show could not read commit {sha}")
     text = head.stdout.decode("utf-8", errors="replace")
-    committer, _, message = text.partition("\n")
+    full, _, rest = text.partition("\n")
+    committer, _, message = rest.partition("\n")
     blob = subprocess.run(["git", "-C", repo, "show", f"{sha}:{path}"], capture_output=True, check=False,
                           timeout=60)
-    return committer.strip(), message, blob.stdout if blob.returncode == 0 else None
+    return full.strip(), committer.strip(), message, blob.stdout if blob.returncode == 0 else None
 
 
 def check_freeze_commit(manifest_bytes: bytes, manifest: Mapping[str, Any], *, repo: str, sha: str, rel_path: str,
@@ -974,10 +1020,12 @@ def check_freeze_commit(manifest_bytes: bytes, manifest: Mapping[str, Any], *, r
     """The freeze commit is at least `min_gap` old (48 hours for the second look; settlement
     passes None, since it may run right after the freeze), its closing trailer block holds the
     trailer for the manifest's reviewer and date (only Co-Authored-By lines beside it), and it
-    holds the manifest byte for byte."""
+    holds the manifest byte for byte. A commit FREEZE_COMMIT_EXCEPTIONS names may instead
+    hold the reviewer's line in the paragraph right before a closing paragraph of
+    Co-Authored-By lines only (decision D-R26)."""
     gaps: list[str] = []
     try:
-        committer, message, blob = git_commit_info(repo, sha, rel_path)
+        full, committer, message, blob = git_commit_info(repo, sha, rel_path)
     except Refused as e:
         return list(e.gaps), None
     try:
@@ -992,7 +1040,10 @@ def check_freeze_commit(manifest_bytes: bytes, manifest: Mapping[str, Any], *, r
     if stated is not None and stated > latest_local_date(freeze_time):
         gaps.append(f"freeze commit {sha}: the manifest's freeze date {stated.isoformat()} is after the commit")
     want = trailer(str(manifest.get("reviewer", "")), str(manifest.get("freeze_date", "")))
-    if not closing_block_holds_trailer(message, want):
+    exception = freeze_commit_exception(full) or {}
+    split_ok = (bool(exception.get("reviewer_line_before_attribution_paragraph"))
+                and reviewer_line_before_attribution(message, want))
+    if not closing_block_holds_trailer(message, want) and not split_ok:
         gaps.append(f"freeze commit {sha}: the message's closing trailer block does not hold {want!r} "
                     "with only Co-Authored-By lines beside it")
     if blob is None:
