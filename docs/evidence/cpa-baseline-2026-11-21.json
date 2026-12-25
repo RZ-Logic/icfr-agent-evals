@@ -1,0 +1,71 @@
+{
+  "version": "1",
+  "kind": "cpa_baseline_selection",
+  "run_id": "eval-2026-11-21",
+  "first_manifest_sha256": "74629d9a2b312b3751751a49c166856ef42ca1f9f7b6938e9d261ccfc89b13f4",
+  "purpose": "cpa-baseline",
+  "seed": 4883255683389581458,
+  "strata": {
+    "standard": 5,
+    "edge": 5,
+    "adversarial": 5
+  },
+  "rule": "Five cases per stratum, drawn from the stratum's case ids in sorted order with the derived seed; the next five are reserves. Each slot has one evaluated model, every model three or four times, and an order of its four epochs. A slot shows the first epoch in its order whose output parses. When none parses, the next unused reserve of the stratum takes the slot with the same model and epoch order.",
+  "cases": {
+    "standard": {
+      "selected": [
+        "eval-std-009-BTC-M2",
+        "eval-std-128-USDT-M3",
+        "eval-std-039-USDT-M3",
+        "eval-std-089-BTC-M3",
+        "eval-std-099-XRP-M3"
+      ],
+      "reserves": [
+        "eval-std-015-XRP-M2",
+        "eval-std-122-USDC-M3",
+        "eval-std-093-ETH-M2",
+        "eval-std-073-USDC-M1",
+        "eval-std-095-ETH-M2"
+      ]
+    },
+    "edge": {
+      "selected": [
+        "eval-hw-007",
+        "eval-hw-042",
+        "eval-hw-030",
+        "eval-hw-009",
+        "eval-hw-005"
+      ],
+      "reserves": [
+        "eval-hw-022",
+        "eval-hw-039",
+        "eval-hw-035",
+        "eval-hw-044",
+        "eval-hw-043"
+      ]
+    },
+    "adversarial": {
+      "selected": [
+        "eval-hw-019",
+        "eval-hw-006",
+        "eval-hw-025",
+        "eval-hw-052",
+        "eval-hw-013"
+      ],
+      "reserves": [
+        "eval-hw-046",
+        "eval-hw-012",
+        "eval-hw-021",
+        "eval-hw-002",
+        "eval-hw-041"
+      ]
+    }
+  },
+  "assignment_sha256": "dc9525e1dccf17d8f6bcd88f4e838ca4b72e2084d65851028861ca2c026dcb7c",
+  "graded": [
+    "faithfulness.narrative_grounding",
+    "completeness.narrative_coverage"
+  ],
+  "anchors_sha256": "405813382714b30acfd0a5c51123b02bad382695222e98c580245522957565e5",
+  "status": "Selected after the author's review of findings and narratives and before any grade or pass^4 score of the evaluation run was opened. A reference point at n = 15, never a threshold."
+}
