@@ -1,0 +1,196 @@
+{
+  "manifest_version": "1",
+  "kind": "second_look",
+  "run_id": "eval-2026-11-21",
+  "agreement": "intra-rater",
+  "first_manifest_sha256": "74629d9a2b312b3751751a49c166856ef42ca1f9f7b6938e9d261ccfc89b13f4",
+  "freeze_commit": "e7cf91d90ef385486a63218fbcffee165f1d91d8",
+  "draw_seed": 14942460026511411339,
+  "bootstrap_seed": 12656425797724421732,
+  "private_files": {
+    "packet-meta.json": "7d015f98416648ceb0af884ca979d00df8e8d4f8711dbc53a4e653d14cbe6c4e",
+    "reviewer/cases.csv": "9867608accb5fe2472a05171c0c2d393c0602e9b33c2f5a4c7f89c4c0e41a44a",
+    "reviewer/packet.csv": "da5f1fe0e3329485bb29fe7e62f98b00633ab3af2e31858874dec9a46668fc36",
+    "reviewer/packet.html": "a9e8e8271898dced2154d06d9cf569965ad1b4a5bb60fe0c2ec9f39f8f13ba05",
+    "reviewer/verdicts-blank.csv": "22c7105064932ee7ed94946c1257c93b2eeda8746f74192025a1322098539966",
+    "sealed/members.csv": "59f074897fb05ba9b614bcf6b31980146515472fbbfa8c3ef0f9eaf71c7d25b7",
+    "sealed/runs.json": "79d21d58e26351253a2ad794abb0f89c13a7150176860e09012a0232791c077c",
+    "sealed/second-look-map.csv": "b752a646755208e80f10e4fab0837a57cacb6737d8d19f27968f229b8a57a8db",
+    "sealed/second-look-meta.json": "60787467b156c8f59c9086c8d23e8d817bc06f77bcfde39b72b50b1230cf2db2",
+    "sealed/second-look-result.json": "1f9e226b3ce24f95c23586bbd5b9771bf6d1fdbd098f91000612e33a605eeb1f",
+    "sealed/summary.json": "fff8ede94bc7ec614a2cfb0d508fe704bd61d43861d72ff85c20a9a864f8daff",
+    "verdicts.csv": "f0ef23284d10a6dc9f4805588e1df21a861d241e2b3e29964b60301e818d9fc5",
+    "blind-check/reviewer/blind-check.csv": "59f3b92630521b1d147d885032a53831e9875e8755f89e6f81ab6bec4e245da8",
+    "blind-check/reviewer/blind-check.html": "dae646df6c659bdecb744dfbf5598db63c6f7b419a513f3f38e2f7c8d30394a2",
+    "blind-check/sealed/blind-check-answers.csv": "6f20380ea3ac7f6c3d48a1e4981883be43777cabefe5f72df114a91f42c14463",
+    "blind-check/sealed/blind-check-map.csv": "eabddcf342f7992d519f421149b9a795e4c9481dfb4e021446814a7904fbeae5",
+    "blind-check/sealed/blind-check-meta.json": "f52702c239d111e4b4d671cf5bf3bce97c72f255050c11967203725c4f978d15",
+    "blind-check/sealed/blind-check-result.json": "166934d4d1a5f5ecf537b0a96733cd6bed7d59f4bc40b47922ac21327e9bd258"
+  },
+  "runs": {
+    "haiku55": {
+      "N": 604,
+      "n": 100,
+      "strata": {
+        "both": 5,
+        "code_review": 94,
+        "narrative_sweep": 1
+      },
+      "first_class_counts": {
+        "correct": 50,
+        "not_correct": 50
+      },
+      "second_class_counts": {
+        "correct": 52,
+        "not_correct": 48
+      },
+      "sample_first_correct": 50,
+      "sample_first_not_correct": 50,
+      "run_first_not_correct": 97,
+      "kappa": 0.96,
+      "ci_lower": 0.8994368463395012,
+      "ci_upper": 1.0,
+      "resamples": 10000,
+      "degenerate_resamples": 0,
+      "correct_to_not_correct": 0,
+      "not_correct_to_correct": 2,
+      "disagreements": 2,
+      "citation_omission_to_wrong": 0,
+      "wrong_to_citation_omission": 0,
+      "citation_omission_to_correct": 0,
+      "correct_to_citation_omission": 0,
+      "gate": {
+        "branch": "kappa",
+        "passed": true,
+        "result": "confirmed"
+      },
+      "narrative_only_wrong_not_second_looked": 2
+    },
+    "opus55": {
+      "N": 543,
+      "n": 100,
+      "strata": {
+        "both": 5,
+        "code_review": 94,
+        "narrative_sweep": 1
+      },
+      "first_class_counts": {
+        "correct": 62,
+        "not_correct": 38
+      },
+      "second_class_counts": {
+        "correct": 60,
+        "not_correct": 40
+      },
+      "sample_first_correct": 62,
+      "sample_first_not_correct": 38,
+      "run_first_not_correct": 38,
+      "kappa": 0.9159663865546218,
+      "ci_lower": 0.8290598290598291,
+      "ci_upper": 0.979757085020243,
+      "resamples": 10000,
+      "degenerate_resamples": 0,
+      "correct_to_not_correct": 3,
+      "not_correct_to_correct": 1,
+      "disagreements": 4,
+      "citation_omission_to_wrong": 0,
+      "wrong_to_citation_omission": 0,
+      "citation_omission_to_correct": 0,
+      "correct_to_citation_omission": 0,
+      "gate": {
+        "branch": "kappa",
+        "passed": true,
+        "result": "confirmed"
+      },
+      "narrative_only_wrong_not_second_looked": 0
+    },
+    "sonnet5": {
+      "N": 549,
+      "n": 100,
+      "strata": {
+        "both": 9,
+        "code_review": 89,
+        "narrative_sweep": 2
+      },
+      "first_class_counts": {
+        "correct": 50,
+        "not_correct": 50
+      },
+      "second_class_counts": {
+        "correct": 48,
+        "not_correct": 52
+      },
+      "sample_first_correct": 50,
+      "sample_first_not_correct": 50,
+      "run_first_not_correct": 66,
+      "kappa": 0.92,
+      "ci_lower": 0.8378597486826105,
+      "ci_upper": 0.9799839871897518,
+      "resamples": 10000,
+      "degenerate_resamples": 0,
+      "correct_to_not_correct": 3,
+      "not_correct_to_correct": 1,
+      "disagreements": 4,
+      "citation_omission_to_wrong": 0,
+      "wrong_to_citation_omission": 0,
+      "citation_omission_to_correct": 0,
+      "correct_to_citation_omission": 0,
+      "gate": {
+        "branch": "kappa",
+        "passed": true,
+        "result": "confirmed"
+      },
+      "narrative_only_wrong_not_second_looked": 3
+    },
+    "sonnet55": {
+      "N": 430,
+      "n": 100,
+      "strata": {
+        "both": 3,
+        "code_review": 95,
+        "narrative_sweep": 2
+      },
+      "first_class_counts": {
+        "correct": 58,
+        "not_correct": 42
+      },
+      "second_class_counts": {
+        "correct": 59,
+        "not_correct": 41
+      },
+      "sample_first_correct": 58,
+      "sample_first_not_correct": 42,
+      "run_first_not_correct": 42,
+      "kappa": 0.9794069192751236,
+      "ci_lower": 0.9345549738219895,
+      "ci_upper": 1.0,
+      "resamples": 10000,
+      "degenerate_resamples": 0,
+      "correct_to_not_correct": 0,
+      "not_correct_to_correct": 1,
+      "disagreements": 1,
+      "citation_omission_to_wrong": 0,
+      "wrong_to_citation_omission": 0,
+      "citation_omission_to_correct": 0,
+      "correct_to_citation_omission": 1,
+      "gate": {
+        "branch": "kappa",
+        "passed": true,
+        "result": "confirmed"
+      },
+      "narrative_only_wrong_not_second_looked": 0
+    }
+  },
+  "blinding": {
+    "n": 40,
+    "named_correctly": 13,
+    "share": 0.325,
+    "ci_lower": 0.18572896676334977,
+    "ci_upper": 0.4912948754784484,
+    "chance": 0.25,
+    "status": "lower limit not above chance"
+  },
+  "reviewer": "Rizwan Ahmed",
+  "date": "2026-12-25",
+  "statement": "The second look was made without access to the first verdicts and with the worker model hidden. It reports agreement only."
+}
