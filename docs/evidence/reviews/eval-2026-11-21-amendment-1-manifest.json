@@ -1,0 +1,29 @@
+{
+  "manifest_version": "1",
+  "kind": "review_amendment",
+  "run_id": "eval-2026-11-21",
+  "amendment": 1,
+  "first_manifest_sha256": "74629d9a2b312b3751751a49c166856ef42ca1f9f7b6938e9d261ccfc89b13f4",
+  "second_look_manifest_sha256": "3c60b1f6bb6ccdf22cd37aaa0dba59033b215638d8ea1c8dd524b072150f8a54",
+  "private_files": {
+    "amendments.csv": "91c0e28156647f9ebfff2c83bdbbcfc50c19156e28504c3cea6db75dc9ff6bef"
+  },
+  "rows": 10,
+  "transitions": {
+    "finding": {
+      "wrong to correct": 3
+    },
+    "narrative": {
+      "none_wrong to wrong": 6,
+      "wrong to none_wrong": 1
+    }
+  },
+  "second_look_disagreements": 11,
+  "disagreements_amended": 10,
+  "disagreements_unresolved": 1,
+  "rows_outside_disagreements": 0,
+  "disagreements_first_verdict_kept": 0,
+  "reviewer": "Rizwan Ahmed",
+  "date": "2026-12-25",
+  "statement": "The frozen verdicts stay of record. These amendments were recorded after the second-look freeze and before any review-settled figure of the run was computed."
+}
