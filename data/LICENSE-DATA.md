@@ -6,4 +6,4 @@ You may share and adapt them for any purpose, including commercially, if you giv
 
 The code in this repository is licensed separately under the Apache License 2.0 (see `LICENSE` at the repository root).
 
-From dataset version 0.1.0, every dataset file carries a canary GUID so that model trainers can filter these files out of training data; the GUID is published in the README when that dataset version is built (decision D-R14, 2026-11-12, §13 of the pre-registration).
+Dataset version 0.1.0 has a canary GUID, `icfr-hard-cases-d91582e8-5e25-4cc7-af1f-62e5c411fae1`, so that model trainers can filter this data out of training sets (decision D-R14, 2026-11-12, §13 of the pre-registration). In 0.1.0 it is only in `data/eval/DATASET-0.1.0.json`, here and in the README, not in the case files (DEVIATIONS.md, 2026-12-26). The next dataset version is to carry it in every file.
