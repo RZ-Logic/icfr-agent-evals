@@ -342,6 +342,8 @@ def test_an_excluded_ai_score_is_left_out_with_its_reason(sample):
     assert "Narrative coverage is left out" in scores and "below 0.60" in scores
     trust = text_of(part(bd.build(sample, sample=True), "trust"))
     assert "kept Narrative grounding : 0.78" in trust and "left out Narrative coverage : 0.61" in trust
+    assert "failed grader-one , tested on 60 answers" in trust and "passed grader-two , tested on 60 answers" in trust
+    assert "The grades here come from grader-two" in trust
     marks = re.findall(r'class="vd vd-(\w+)"[^>]*>(?:(?!</li>).)*?(kept|left out)</span> <b>', part(bd.build(sample, sample=True), "trust"))
     assert marks == [("ok", "kept"), ("na", "left out")]
 
@@ -506,7 +508,9 @@ def test_a_review_that_was_not_confirmed_is_marked_beside_every_score(sample):
         assert "the second look did not confirm the review of Fir" in part(page, ident)
     assert "The review held for every model but Fir." in text_of(page)
     trust = part(page, "trust")
-    assert trust.count('class="vd vd-bad"') == 1 and trust.count("</span>confirmed</span>") == 3
+    second_look, cards = trust.split('<div class="ev-grid">', 1)
+    assert second_look.count('class="vd vd-bad"') == 1 and trust.count("</span>confirmed</span>") == 3
+    assert cards.count('class="vd vd-bad"') == 1  # the grader that failed its own test
     assert "Confirmed review of Fir" in part(page, "missing")
     sound = bd.build(ds.sample_payload(), sample=True)
     assert "tag warn" not in part(sound, "result") and "The review held for every model." in text_of(sound)

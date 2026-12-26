@@ -30,10 +30,16 @@ unless, in this order:
 Then it prints the run report with the judge block in place of the not-available entries
 it fills: the reliability gate per sub-dimension (ICC(A,1) on complete pairs with its lower
 limit, kept or excluded), the worst-case figure and break-even counts, the bootstrap limit,
-the circuit breaker, the claims, the disagreement rate (the breaker's combined disagreement
+the circuit breaker, the claims (a sub-dimension excluded from them is marked wherever a figure of
+it is printed), the disagreement rate (the breaker's combined disagreement
 and low-confidence rates, pre-registration section 7), the queue volume by tag, and the LLM
 means and paired differences per worker. The resolution rate stays not available until
 queue dispositions are recorded; no disposition changes any figure here.
+
+The block also prints every acceptance look HEAD holds, the failed one included, and the
+author's intra-rater check (docs/evidence/calibration/). The step refuses unless the grading
+evidence names the committed look of the grader of record by SHA-256 and agrees with it on
+step, model, prompt and anchors, and that look passed (scripts/registered_lines.py).
 
 With --judge-queue-dir, the step also reports the recorded queue dispositions (written by
 scripts/judge_queue.py record) as counts per value and the resolution rate. It refuses unless
@@ -92,9 +98,6 @@ RESOLUTION_NOT_AVAILABLE = {
     "resolution rate": ("no queue disposition is recorded yet; dispositions go in runs/reviews/<run-id>-judge-queue/, "
                         "keyed by unit id, and are reported as counts per value and as the resolution rate "
                         "(decision D-R23, queue)"),
-    "acceptance-look judge statistics (test-retest alpha, bias audit, intra-rater ICC, calibration-subset "
-    "distribution)": ("reported from the acceptance-look and intra-rater evidence under docs/evidence/calibration/, "
-                      "not from the sealed full-run grades"),
 }
 
 
@@ -301,9 +304,15 @@ def resolution_line(res: Mapping[str, Any]) -> str:
             f"no disposition changes any figure)")
 
 
+READINGS = {"primary": "primary", "sensitivity": "sensitivity", "primary_defect_dropped": "primary without defect epochs",
+            "sensitivity_defect_dropped": "sensitivity without defect epochs"}
+
+
 def judge_lines(block: Mapping[str, Any]) -> list[str]:
-    agg, names = block["aggregates"], block["names"]
-    gate, br = agg["gate"], agg["breaker"]
+    more = rr.load_registered_lines()
+    agg, names, modes = block["aggregates"], block["names"], block["reasoning_modes"]
+    gate, br, claims = agg["gate"], agg["breaker"], agg["claims"]
+    marks = {d: more.claim_mark(claims, d) for d in gp.DIMENSIONS}
     lines = ["== Judge results (unsealed, decision D-R23 unseal step; grader scores are of record)",
              f"  grading evidence {block['evidence_file']} sha256 {block['evidence_sha256']}; sealed files checked "
              f"{len(block['sealed_files'])}; recomputed results equal the sealed ones",
@@ -315,21 +324,23 @@ def judge_lines(block: Mapping[str, Any]) -> list[str]:
         boot = agg["bootstrap"].get(d, {})
         even = gate["break_even"].get(d, {})
         worst = gs._figure_view(gate["worst_case"], d)[2]
+        interval = block["dimensions"][d]
         state = "kept" if kept else f"excluded ({reason})"
         diff = _mean_difference(gate["complete"], d)
         lines.append(f"    {d}: {state}; ICC(A,1) {_num((view or {}).get('estimate'))}, lower limit "
-                     f"{_num((view or {}).get('ci_lower'))}; grader minus calibrator {_num(diff.get('mean'))} "
+                     f"{_num((view or {}).get('ci_lower'))}, upper limit {_num(interval['icc_a1']['ci_upper'])} (two-sided "
+                     f"95%); grader minus calibrator {_num(diff.get('mean'))} "
                      f"[{_num(diff.get('ci_lower'))}, {_num(diff.get('ci_upper'))}] (paired 95% t interval, "
                      f"reported, not gated); case-cluster bootstrap lower limit "
                      f"{_num(boot.get('ci_lower'))} (reported, not gated); worst-case ICC(A,1) "
                      f"{_num((worst or {}).get('estimate'))} (reported, not gated); break-even dropped pairs "
-                     f"{even.get('count')} ({even.get('reason') or 'first count below the threshold'})")
+                     f"{even.get('count')} ({even.get('reason') or 'first count below the threshold'}); scores on "
+                     f"complete pairs {more.distribution_text(interval['distribution']) or 'none'}")
     lines.append(f"  circuit breaker (full run, limit {br['limit']}): pair rate {_rate_text(br['pair_rate'])}, "
                  f"generation rate {_rate_text(br['generation_rate'])}; trip {'yes' if br['trip'] else 'no'}")
     for model, r in sorted(br["per_worker"].items()):
         lines.append(f"    {names.get(model, model)}: pair rate {_rate_text(r['pair_rate'])}, generation rate "
                      f"{_rate_text(r['generation_rate'])} (descriptive, never a trip)")
-    claims = agg["claims"]
     lines.append("  claims: " + "; ".join(
         f"{d} {'kept' if claims[d]['kept'] else 'excluded (' + ', '.join(claims[d]['reasons']) + ')'}"
         for d in gp.DIMENSIONS) + f"; anchors stand alone: {'yes' if claims['anchors_stand_alone'] else 'no'}")
@@ -341,23 +352,30 @@ def judge_lines(block: Mapping[str, Any]) -> list[str]:
                  + ", ".join(f"{t} {n}" for t, n in q["by_tag"].items()))
     if block.get("resolution"):
         lines.append(resolution_line(block["resolution"]))
-    lines.append("  LLM means per worker, all cases, primary reading (conditional on a parsed worker output):")
+    lines.append("  LLM means per worker and subset (mean of per-sample epoch means, normal 95% interval clipped to 0 to 3; "
+                 "primary: conditional on a parsed worker output; sensitivity: worker format breaks counted as 0):")
     for model, per_subset in sorted(agg["means"].items()):
-        cells = []
-        for d in gp.DIMENSIONS:
-            m = per_subset["all"][d]["primary"]
-            cells.append(f"{d} {_num(m['mean'])} [{_num(m['ci95_low'])}, {_num(m['ci95_high'])}] "
-                         f"(samples {m['samples']})")
-        lines.append(f"    {names.get(model, model)}: " + "; ".join(cells))
-    lines.append("  paired differences, all cases, primary reading (first minus second):")
+        lines.append(f"    {names.get(model, model)}:")
+        for subset, per_dim in per_subset.items():
+            for d in gp.DIMENSIONS:
+                cells = [f"{words} {_num(m['mean'])} [{_num(m['ci95_low'])}, {_num(m['ci95_high'])}]"
+                         for words, m in ((w, per_dim[d][r]) for r, w in READINGS.items())]
+                m = per_dim[d]["primary"]
+                lines.append(f"      {subset}, {d}{marks[d]}: {'; '.join(cells)} (samples {m['samples']}, on fewer than four "
+                             f"epochs {m['samples_fewer_than_4_epochs']}, ungraded generations {m['ungraded_generations']})")
+    lines.append(f"  {more.NO_COMPOSED_SCORE}")
+    lines.append("  paired differences, all cases (first minus second), with the reasoning mode each worker was sent:")
     for p in agg["paired_differences"]:
-        if p["subset"] != "all" or p["reading"] != "primary":
+        if p["subset"] != "all":
             continue
         res = p["result"] or {}
-        lines.append(f"    {names.get(p['first'], p['first'])} minus {names.get(p['second'], p['second'])}, {p['dim']}: "
+        lines.append(f"    {names.get(p['first'], p['first'])} minus {names.get(p['second'], p['second'])}, {p['dim']}"
+                     f"{marks[p['dim']]}, {p['reading']} reading: "
                      f"{_num(res.get('mean'))} [{_num(res.get('ci_lower'))}, {_num(res.get('ci_upper'))}] "
-                     f"(samples {p['samples']})")
-    lines.append("  every subset, the sensitivity reading and the defect-dropped rows are in the JSON (judge.aggregates)")
+                     f"(samples {p['samples']}; reasoning modes {modes.get(p['first'], 'unknown')} and "
+                     f"{modes.get(p['second'], 'unknown')})")
+    lines.append("  the paired differences of the other subsets are in the JSON (judge.aggregates)")
+    lines.extend(more.look_lines(block["looks"]))
     return lines
 
 
@@ -376,6 +394,11 @@ def judge_block(checks: Any, workers: Sequence[Any], *, sealed_dir: Any, evidenc
     folder = check_sealed_files(sealed_dir, evidence, repo)
     got = recompute(folder, evidence, resamples=resamples)
     agg = got["aggregates"]
+    more = rr.load_registered_lines()
+    try:
+        looks = more.look_block(repo, evidence, rr.load_report_figures().committed_gap)
+    except more.LineError as e:
+        raise Refused(f"acceptance looks: {e}") from None
     resolution = None
     still = dict(RESOLUTION_NOT_AVAILABLE)
     if judge_queue_dir is not None:
@@ -397,6 +420,10 @@ def judge_block(checks: Any, workers: Sequence[Any], *, sealed_dir: Any, evidenc
         "queue_volume": agg["queue_counts"]["items"],
         "resolution": resolution,
         "still_not_available": still,
+        "dimensions": more.dimension_rows(agg["gate"]["complete"], gp.DIMENSIONS),
+        "looks": looks,
+        "reasoning_modes": {w.model: w.reasoning_mode if w.reasoning_mode is not None else rr.reasoning_mode(w.log, w.name)
+                            for w in workers},
     }
     block["text"] = judge_lines(block)
     if cpa_dir is not None:

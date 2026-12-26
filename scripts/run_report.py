@@ -11,6 +11,8 @@ Usage:
 Pre-registration section 8 (Metrics and reporting commitments, Review record and freeze,
 Second look on review verdicts, The run report) and section 2 (H3), built as tooling item
 (1) of the section 13 row on tooling built after the tag (decision D-R19, 2026-11-14).
+The lines by category, single tries, missing outputs, warnings, source and error type come from
+scripts/registered_lines.py (decision D-R29).
 
 Logs. A worker log and the template baseline log are read on the evaluation split only
 when the header task_args hold allow_evaluation_split exactly True and the header metadata
@@ -121,6 +123,8 @@ EXIT_OK, EXIT_REFUSED = 0, 3
 SCRIPTS_DIR = Path(__file__).resolve().parent
 PILOT_REPORT_SCRIPT = SCRIPTS_DIR / "pilot_report.py"
 REPORT_FIGURES_SCRIPT = SCRIPTS_DIR / "report_figures.py"
+GRADING_COMMON_SCRIPT = SCRIPTS_DIR / "grading_common.py"
+REGISTERED_LINES_SCRIPT = SCRIPTS_DIR / "registered_lines.py"
 REVIEW_AMEND_SCRIPT = SCRIPTS_DIR / "review_amend.py"
 K = rel.PREREGISTERED_K
 EVAL_SPLIT, DEV_SPLIT = "eval", "dev"
@@ -207,6 +211,17 @@ def load_pilot_report() -> Any:
 def load_report_figures() -> Any:
     """scripts/report_figures.py: H1, H2, H4, Sample Consistency, labeling and amendments."""
     return _load_sibling("report_figures_for_run_report", REPORT_FIGURES_SCRIPT)
+
+
+def load_registered_lines() -> Any:
+    """scripts/registered_lines.py: the other report lines the registered text asks for."""
+    return _load_sibling("registered_lines_for_run_report", REGISTERED_LINES_SCRIPT)
+
+
+def load_grading_common() -> Any:
+    """scripts/grading_common.py: how a recorded refusal is read (refusal_signal) and an
+    output's text. No grading file is opened."""
+    return _load_sibling("grading_common", GRADING_COMMON_SCRIPT)
 
 
 def load_review_amend() -> Any:
@@ -554,7 +569,8 @@ def pass_rows(report: trials.TrialReport, label: str | None = None) -> dict[str,
         if not sub.n:
             continue
         old = trials.before_d_r9_figures({report.kind: sub})[report.kind]
-        out[subset] = {**_rate_row(sub.passed, sub.n), "before_d_r9": _rate_row(old["passed"], old["n"])}
+        out[subset] = {**_rate_row(sub.passed, sub.n), "before_d_r9": _rate_row(old["passed"], old["n"]),
+                       "single_epochs": load_registered_lines().epoch_pass_rows({subset: sub})[subset]}
         if label is not None:
             out[subset]["second_look"] = label
     return out
@@ -705,12 +721,22 @@ def log_totals(items: Sequence[LogInput]) -> dict[str, int]:
     return out
 
 
+def missing_outputs(log: Any) -> dict[str, dict[str, int]]:
+    """Per subset: refused and missing outputs beside the format breaks they are scored as."""
+    rp, gc = load_review_packet(), load_grading_common()
+    return load_registered_lines().missing_rows(
+        log.samples or (), format_break_of=lambda s: _epoch_kinds(s, bool(rp.carried_reasons(s)))[0],
+        refused_of=lambda s: gc.is_refusal(getattr(s, "output", None)), text_of=gc.completion,
+        subsets_for=lambda s: subsets_of(_kind_of_sample(s)), order=SUBSETS)
+
+
 def log_only_block(item: LogInput) -> tuple[dict[str, Any], dict[str, trials.TrialReport]]:
     """Every figure that reads the log alone (no review record)."""
     res = trials.figures(item.log)
     reports = res["reports"]
     r = rel.report_from_log(item.log, run_config=False)  # the run config is checked in check_log
     payload = {
+        "missing_outputs": missing_outputs(item.log), "parameter_warnings": load_registered_lines().parameter_warnings(item.log),
         "figures": {kind: pass_rows(reports[kind]) for kind in LOG_KINDS},
         "citation_pass4": citation_rows(reports[trials.ROUTE_BLIND], None),
         "epochs": epoch_counts(item.log),
@@ -878,6 +904,7 @@ def record_block(item: LogInput, record: Any, run_id: str,
                    {c for e in log_reports[trials.CODE_ONLY].epochs for c in e.failure_modes})
     audited = trials.audited_code_counts(item.log, record, run_id=run_id, codes=tuple(codes), case_kinds=None)
     defects = trials.defect_epochs(item.log, k=K)
+    lines = load_registered_lines()
     payload = {
         "run_id": run_id,
         "second_look_label": label,
@@ -896,6 +923,11 @@ def record_block(item: LogInput, record: Any, run_id: str,
         "record_tables": record_tables(record, run_id, kinds, defects=defects,
                                        narrative_wrong=narrative_wrong_epochs(settled)),
         "code_audit_counts": audited,
+        "findings_by_source": lines.source_rows(record.members or (), run_id,
+                                                lambda sid: subsets_of(kinds.get(sid)), SUBSETS),
+        "adversarial_categories": lines.category_block(
+            {trials.REVIEW_SETTLED: settled, trials.AUDIT_ADJUSTED: audit,
+             trials.ROUTE_BLIND: log_reports[trials.ROUTE_BLIND]}, lines.categories(item.log.samples)),
     }
     return payload, {trials.REVIEW_SETTLED: settled, trials.AUDIT_ADJUSTED: audit}
 
@@ -919,6 +951,9 @@ def second_look_block(second_look_dir: str, checks: Checks) -> dict[str, Any]:
     result = _read_json_file(d2 / rf.SECOND_LOOK_RESULT_FILE) or {}
     meta = _read_json_file(d2 / rf.SECOND_LOOK_META_FILE) or {}
     man = checks.second_manifest or {}
+    changes = load_registered_lines().error_type_changes(
+        checks.record.rows or (), rs.read_rb7_csv(d2 / rf.SECOND_LOOK_VERDICTS_FILE),
+        rs.read_csv(d2 / rf.SECOND_LOOK_MAP_FILE, rs.SECOND_LOOK_MAP_COLUMNS))
     runs = {}
     for rid, r in sorted((result.get("runs") or {}).items()):
         draw = (meta.get("runs") or {}).get(rid) or {}
@@ -937,6 +972,7 @@ def second_look_block(second_look_dir: str, checks: Checks) -> dict[str, Any]:
                 "correct_to_citation_omission")},
             "gate": r.get("gate"),
             "narrative_only_wrong_not_second_looked": r.get("narrative_only_wrong_not_second_looked"),
+            "error_type_changes": changes.get(rid),
         }
     return {"agreement": man.get("agreement"), "bootstrap_seed": man.get("bootstrap_seed"),
             "bootstrap_seed_check": "derived from the first manifest, the run id and bootstrap; decision D-R19",
@@ -1087,7 +1123,8 @@ def amended_block(amendment: Mapping[str, Any], workers: Sequence[LogInput], che
     rf = load_report_figures()
     out: dict[str, Any] = {"label": AMENDED_LABEL, **rf.amendment_summary(amendment), "workers": {}, "template": None}
     reports: dict[str, dict[str, trials.TrialReport]] = {}
-    keep = ("figures", "defect_sensitivity", "second_look_label", "anchor_means", "review_found", "fm008_by_subset")
+    keep = ("figures", "defect_sensitivity", "second_look_label", "anchor_means", "review_found", "fm008_by_subset",
+            "adversarial_categories")
 
     def on_amended(item: LogInput, seen: str) -> tuple[dict[str, Any], dict[str, trials.TrialReport]]:
         _, log_reports = log_only_block(item)
@@ -1122,12 +1159,24 @@ def _sub(subset: str) -> str:
     return f"{subset} ({note})" if note else subset
 
 
-def _figure_lines(kind: str, rows: Mapping[str, Any], label: str | None = None, role: str | None = None) -> list[str]:
+def _old_rule(kind: str) -> str:
+    """Section 8: the second-look gate confirms the figures under D-R9 only, so a figure that reads
+    the review record under the rule before it says so."""
+    gated = f", {load_registered_lines().NOT_GATED}," if kind in RECORD_KINDS else ""
+    return f"under the rule before D-R9{gated}"
+
+
+def _figure_lines(kind: str, rows: Mapping[str, Any], label: str | None = None, role: str | None = None,
+                  routing: Mapping[str, Any] | None = None) -> list[str]:
+    """routing: the run's epoch counts per subset, whose routing rate goes beside each figure."""
     tag = f"; {label}" if label else ""
     lines = [f"  {FIGURE_NAMES[kind]} content-pass^4, {role or FIGURE_ROLES[kind]}{tag}:"]
     for subset in _present(rows):
         r = rows[subset]
-        lines.append(f"    {_sub(subset)}: {_ci(r)}; under the rule before D-R9 {_ci(r['before_d_r9'])}")
+        rate = ((routing or {}).get(subset) or {}).get("routing_rate")
+        lines.append(f"    {_sub(subset)}: {_ci(r)}; {load_registered_lines().epoch_pass_text(r['single_epochs'])}; "
+                     f"{_old_rule(kind)} {_ci(r['before_d_r9'])}"
+                     + ("" if routing is None else f"; routing rate {'none' if rate is None else f'{rate:.3f}'}"))
     return lines
 
 
@@ -1135,7 +1184,8 @@ def _citation_lines(rows: Mapping[str, Any]) -> list[str]:
     lines = ["  citation-pass^4 (decision D-R9: from the log alone, never a content failure):"]
     for subset in _present(rows):
         r = rows[subset]
-        found = "withheld" if r["review_found"] is None else str(r["review_found"])
+        found = ("withheld" if r["review_found"] is None
+                 else f"{r['review_found']} ({load_registered_lines().NOT_GATED})")
         lines.append(f"    {_sub(subset)}: {_ci(r)}; epochs with an omission {r['epochs_with_omission']}, "
                      f"omitted tokens {r['omitted_tokens']} (P12 {r['p12_tokens']}, wallet-label matcher "
                      f"{r['wallet_label_tokens']}), not assessable {r['epochs_not_assessable']}; review-found "
@@ -1204,7 +1254,7 @@ def _defect_lines(block: Mapping[str, Any]) -> list[str]:
         rows = d.get(kind) or {}
         for subset in _present(rows):
             r = rows[subset]
-            lines.append(f"    {FIGURE_NAMES[kind]}, {_sub(subset)}: {_ci(r)}; under the rule before D-R9 "
+            lines.append(f"    {FIGURE_NAMES[kind]}, {_sub(subset)}: {_ci(r)}; {_old_rule(kind)} "
                          f"{_ci(r['before_d_r9'])}; samples scored on fewer than {K} epochs "
                          f"{r['samples_fewer_than_k']}; samples that left the row {r['samples_left_row']}")
     return lines
@@ -1216,16 +1266,19 @@ def _review_found_lines(block: Mapping[str, Any]) -> list[str]:
         r = block["review_found"][subset]
         codes = ", ".join(f"{c} {n}" for c, n in r["codes"].items()) or "none"
         lines.append(f"  review-found, {_sub(subset)} (counted apart from code-caught): codes {codes}; citation "
-                     f"omissions {r['citation_omissions']}; whole-narrative wrong epochs "
+                     f"omissions {r['citation_omissions']} ({load_registered_lines().NOT_GATED}); whole-narrative wrong epochs "
                      f"{r['whole_narrative_wrong_epochs']}")
     return lines
 
 
-def _record_lines(block: Mapping[str, Any]) -> list[str]:
+def _record_lines(block: Mapping[str, Any], epochs: Mapping[str, Any]) -> list[str]:
+    """Every line of one run that reads the frozen record; epochs: the run's epoch counts per subset."""
     lines: list[str] = []
     label = block.get("second_look_label")
+    more = load_registered_lines()
     for kind in RECORD_KINDS:
-        lines.extend(_figure_lines(kind, block["figures"][kind], label))
+        lines.extend(_figure_lines(kind, block["figures"][kind], label, routing=epochs))
+    lines.extend(more.category_lines(block["adversarial_categories"]))
     lines.extend(_defect_lines(block))
     lines.append(f"  FM-008 on the review-settled trial: {len(block['fm008_review_settled'])}; per subset "
                  f"{block['fm008_by_subset']}")
@@ -1237,6 +1290,7 @@ def _record_lines(block: Mapping[str, Any]) -> list[str]:
         lines.append(f"  review queue, {_sub(subset)}:")
         lines.append(f"    findings by route class {t['findings_by_route_class']}; finding units by route class "
                      f"{t['finding_units_by_route_class']}")
+        lines.append(more.source_line(block["findings_by_source"].get(subset)))
         lines.append(f"    findings by route key {t['findings_by_route_key']}; finding units by route key "
                      f"{t['finding_units_by_route_key']}")
         lines.append(f"    verdict distribution by route class {t['verdicts_by_route_class']}")
@@ -1272,13 +1326,19 @@ def _second_look_lines(sl: Mapping[str, Any], rid: str | None) -> list[str]:
             f"citation-omission flips {r['citation_omission_flips']}",
             f"  second-look gate: {gate.get('result')} (branch {gate.get('branch')}, passed {gate.get('passed')}); "
             f"narrative-only units first ruled whole-narrative wrong {r['narrative_only_wrong_not_second_looked']}, "
-            f"not second-looked"]
+            f"not second-looked; {load_registered_lines().STABILITY_NOTE}",
+            load_registered_lines().error_type_line(r["error_type_changes"])]
+
+
+OLD_RULE_NOTE = "  the reading under the rule before D-R9 is {} (section 8)"
 
 
 def _h3_lines(hb: Mapping[str, Any], mark: str = "") -> list[str]:
     if not hb["computed"]:
         return [f"{mark}H3 not computed: {hb['reason']}"]
     lines = [mark + hb["text"][name] for name in h3.READINGS if name in hb["text"]]
+    if h3.BEFORE_D_R9 in hb["text"]:
+        lines.append(OLD_RULE_NOTE.format(load_registered_lines().NOT_GATED))
     labels = hb["robustness"].get("labels")
     if "not_given" in hb["robustness"]:
         lines.append(f"H3 robustness: {hb['robustness']['not_given']}")
@@ -1298,6 +1358,7 @@ def _amended_row_lines(row: Mapping[str, Any]) -> list[str]:
     lines.extend(_figure_lines(trials.AUDIT_ADJUSTED, row["figures"][trials.AUDIT_ADJUSTED], "amended"))
     lines.extend(_figure_lines(trials.ROUTE_BLIND, row["figures"][trials.ROUTE_BLIND],
                                "read from the log alone, so no amendment changes it"))
+    lines.extend(load_registered_lines().category_lines(row["adversarial_categories"]))
     lines.extend(_defect_lines({**row, "second_look_label": "amended"}))
     lines.append(f"  FM-008 on the amended review-settled trial, per subset {row['fm008_by_subset']}")
     lines.extend(_anchor_mean_lines(row, "amended"))
@@ -1314,7 +1375,9 @@ def _amended_lines(block: Mapping[str, Any]) -> list[str]:
              f"first verdict kept {block['disagreements_first_verdict_kept']}; reviewer {block['reviewer']}, "
              f"{block['date']}",
              "The H2 verdict reads the code audit and H4 the log alone; no amendment changes either. The review-found "
-             "counts beside H2 can change: the amended ones are below"]
+             "counts beside H2 can change: the amended ones are below",
+             "Limits of the amended figures (DEVIATIONS.md, 2026-12-25):"]
+    lines += [f"  ({i}) {text}" for i, text in enumerate(load_registered_lines().AMENDMENT_LIMITS, start=1)]
     for label, w in block["workers"].items():
         lines.append(f"-- Amended, worker {label}: {w['model']}; cases that now pass {w['cases_now_passing']}, now fail "
                      f"{w['cases_now_failing']}")
@@ -1324,6 +1387,8 @@ def _amended_lines(block: Mapping[str, Any]) -> list[str]:
         lines.extend(_amended_row_lines(block["template"]))
     lines.append("-- Amended H1")
     lines.extend(rf.h1_lines(block["h1"], amended=True))
+    if block["h1"]["computed"]:
+        lines.append(OLD_RULE_NOTE.format(load_registered_lines().NOT_GATED))
     lines.append("-- Amended H3")
     lines.extend(_h3_lines(block["h3"], rf.AMENDED_MARK))
     return lines
@@ -1331,6 +1396,7 @@ def _amended_lines(block: Mapping[str, Any]) -> list[str]:
 
 def format_report(payload: Mapping[str, Any]) -> str:
     lines: list[str] = []
+    more = load_registered_lines()
     head = "RUN REPORT" if payload["split"] == EVAL_SPLIT else f"RUN REPORT ({REHEARSAL})"
     lines.append(f"{head}: split {payload['split']}, {payload['worker_logs']} worker log(s), k = {K}; "
                  f"dataset_sha256 {payload['fingerprint'].get('dataset_sha256')}")
@@ -1362,6 +1428,8 @@ def format_report(payload: Mapping[str, Any]) -> str:
         lines.extend("  " + x for x in _figure_lines(trials.CODE_ONLY, w["log"]["figures"][trials.CODE_ONLY]))
         lines.extend(_citation_lines(w["record"]["citation_pass4"] if w.get("record") else w["log"]["citation_pass4"]))
         lines.extend(_epoch_lines(w["log"]["epochs"]))
+        lines.extend(more.missing_lines(w["log"]["missing_outputs"], _sub))
+        lines.extend(more.parameter_warning_lines(w["log"]["parameter_warnings"]))
         lines.append(f"  FM-002 by direction (code-caught): {w['log']['fm002_by_direction']}; per subset "
                      f"{w['log']['fm002_by_subset']}")
         lines.extend(load_report_figures().consistency_lines(w["consistency"], _sub))
@@ -1369,7 +1437,7 @@ def format_report(payload: Mapping[str, Any]) -> str:
             lines.append("  review-settled and audit-adjusted content-pass^4, anchor means, review queue tables, "
                          "review-found counts and code-audit counts: withheld")
             continue
-        lines.extend(_record_lines(w["record"]))
+        lines.extend(_record_lines(w["record"], w["log"]["epochs"]))
         carried = w.get("carried_in_packet")
         lines.append(f"  carried failed trials: {w['log']['epochs'][ALL]['carried_epochs']} in the log, "
                      f"{'not recorded' if carried is None else carried} in the packet")
@@ -1379,10 +1447,8 @@ def format_report(payload: Mapping[str, Any]) -> str:
         lines.append(f"== Template baseline (reference row, no model): eval_id {t['eval_id']} | {t['file_name']} "
                      f"sha256 {t['sha256']}")
         if t.get("record") is not None:
-            for kind in RECORD_KINDS:
-                lines.extend(_figure_lines(kind, t["record"]["figures"][kind], t["record"]["second_look_label"]))
-            lines.extend(_defect_lines(t["record"]))
-            lines.extend(_anchor_mean_lines(t["record"], t["record"]["second_look_label"]))
+            lines.append(f"  note: {more.TEMPLATE_BLIND_NOTE}")
+            lines.extend(_record_lines(t["record"], t["log"]["epochs"]))
         elif t.get("not_review_settled") is not None:
             n = t["not_review_settled"]
             lines.append(f"  review-settled and audit-adjusted: this row is not review-settled; the frozen record "
@@ -1390,7 +1456,11 @@ def format_report(payload: Mapping[str, Any]) -> str:
                          f"{n['findings']} finding(s) over {n['epochs']} epochs")
         lines.extend(_figure_lines(trials.ROUTE_BLIND, t["log"]["figures"][trials.ROUTE_BLIND]))
         lines.extend(_figure_lines(trials.CODE_ONLY, t["log"]["figures"][trials.CODE_ONLY]))
-        lines.extend(_citation_lines(t["log"]["citation_pass4"]))
+        lines.extend(_citation_lines((t.get("record") or t["log"])["citation_pass4"]))
+        lines.extend(_epoch_lines(t["log"]["epochs"]))
+        lines.extend(more.missing_lines(t["log"]["missing_outputs"], _sub))
+        lines.append(f"  FM-002 by direction (code-caught): {t['log']['fm002_by_direction']}; per subset "
+                     f"{t['log']['fm002_by_subset']}")
         lines.append("  anchor means as the route-blind trial settles them" +
                      (":" if t.get("record") is not None else " (no review-settled reading of this row here):"))
         for subset in _present(t["anchor_means_route_blind"]):
@@ -1401,7 +1471,8 @@ def format_report(payload: Mapping[str, Any]) -> str:
         run = payload["run"]
         lines.append("== Run")
         lines.append(f"review hours {run['review_hours']} over {run['sittings']} sitting(s) (the run's one record; "
-                     f"worker runs share it)")
+                     f"worker runs share it); {more.HOURS_ESTIMATE}")
+        lines.append(more.NO_COMPOSED_SCORE)
         sl = payload["second_look"]
         lines.append(f"second look: bootstrap seed {sl['bootstrap_seed']} ({sl['bootstrap_seed_check']}); draw seed "
                      f"{sl['draw_seed']}; reviewer {sl['reviewer']}, {sl['date']}")
@@ -1432,6 +1503,8 @@ def format_report(payload: Mapping[str, Any]) -> str:
             lines.append(rf.labeling_line(payload["labeling"]))
         lines.append("== H1 (section 2)")
         lines.extend(rf.h1_lines(payload["h1"]))
+        if payload["h1"]["computed"]:
+            lines.append(OLD_RULE_NOTE.format(more.NOT_GATED))
         lines.append("== H2 (section 2)")
         lines.extend(rf.h2_lines(payload["h2"]))
         lines.append("== H3 (section 2)")

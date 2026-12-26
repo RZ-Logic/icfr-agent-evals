@@ -15,7 +15,7 @@
   <a href="https://inspect.aisi.org.uk/"><img src="https://img.shields.io/badge/Built_with-Inspect_AI_0.3.278-7C3AED?style=for-the-badge" alt="Built with Inspect AI 0.3.278"/></a>
   <img src="https://img.shields.io/badge/Consequential_checks-Deterministic-2A9D4A?style=for-the-badge" alt="Consequential checks: deterministic"/>
   <img src="https://img.shields.io/badge/Evaluation_results-None_yet-D97706?style=for-the-badge" alt="Evaluation results: none yet"/>
-  <img src="https://img.shields.io/badge/Status-Evaluation_run_graded%2C_review_open-orange?style=for-the-badge" alt="Status: evaluation run graded, review open"/>
+  <img src="https://img.shields.io/badge/Status-Evaluation_run_graded%2C_review_frozen-orange?style=for-the-badge" alt="Status: evaluation run graded, review frozen"/>
 </p>
 
 <p align="center">
@@ -96,7 +96,7 @@ Eight deterministic stages, two stochastic stages and one recorded human judgmen
 
 ## 🧱 What Ships in v0.0.1
 
-**Status.** The Phase 1 pre-registration is binding: it was tagged `prereg-phase1-v1.0` on 2026-11-14 with every §13 row filled. Dataset 0.1.0 is frozen, the four worker runs of the 2026-11-21 evaluation run are done, and the grading job has graded them. The grades stay sealed until the review, its second-look freeze and the unseal step are done; the review is the open step, and the Scout scan of the run has not run yet. The dev-split pilot's record is [`docs/evidence/pilot-2026-11-11.md`](docs/evidence/pilot-2026-11-11.md). Dev-split figures are never reported as findings, and there are no evaluation-split results yet. The tests and mock scripts below run on Inspect's `mockllm` and `none` providers with no API key; the real grading job and Scout scans call their pinned models.
+**Status.** The Phase 1 pre-registration is binding: it was tagged `prereg-phase1-v1.0` on 2026-11-14 with every §13 row filled. Dataset 0.1.0 is frozen, the four worker runs of the 2026-11-21 evaluation run are done, and the grading job has graded them. The review and its second look were frozen on 2026-12-12 and 2026-12-25. The grades stay sealed until the unseal step. Before it, the report code is reviewed and the author rules on the judge queue blind (decision D-R29). The Scout scan of the run has not run yet. The dev-split pilot's record is [`docs/evidence/pilot-2026-11-11.md`](docs/evidence/pilot-2026-11-11.md). Dev-split figures are never reported as findings, and there are no evaluation-split results yet. The tests and mock scripts below run on Inspect's `mockllm` and `none` providers with no API key; the real grading job and Scout scans call their pinned models.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────┐
@@ -119,7 +119,7 @@ Eight deterministic stages, two stochastic stages and one recorded human judgmen
 │                                                                              │
 │     Reconciling-items anchor (0 to 3), per (sample, epoch):                  │
 │       cites both eligible items                 → 3, no FM code              │
-│       cites the schedule rows only              → 2, no FM code              │
+│       cites DP-2511-893641 only                 → 2, no FM code              │
 │       also cites WD-2512-191517                 → 0, FM-015                  │
 │                                                                              │
 │   The worker writes one JSON object. None of the anchors that                │
@@ -156,7 +156,7 @@ Eight deterministic stages, two stochastic stages and one recorded human judgmen
 
 ## 📊 Does it work?
 
-**There are no model results yet.** The evaluation-split runs are done and graded. Their results are published only after the review, the second-look freeze and the unseal step, scored exactly as §6 to §10 state, for every pre-registered model and subset; the report frame is [`docs/evidence/run-2026-11-21.md`](docs/evidence/run-2026-11-21.md), and its result fields stay empty until then. The dev-split pilot that preceded the tag has its record in [`docs/evidence/pilot-2026-11-11.md`](docs/evidence/pilot-2026-11-11.md). Dev-split results are never reported as findings (§4).
+**There are no model results yet.** The evaluation-split runs are done and graded. The review and its second look are frozen. The results are published only after the unseal step, scored exactly as §6 to §10 state, for every pre-registered model and subset; the report frame is [`docs/evidence/run-2026-11-21.md`](docs/evidence/run-2026-11-21.md), and its result fields stay empty until then. The dev-split pilot that preceded the tag has its record in [`docs/evidence/pilot-2026-11-11.md`](docs/evidence/pilot-2026-11-11.md). Dev-split results are never reported as findings (§4).
 
 ### What the harness measures
 
@@ -287,7 +287,7 @@ The ones that change how this build should be read. The pre-registration lists t
 
 ### Not yet built or not yet run
 
-- **The LLM grades are sealed.** The grading job has graded the evaluation run, and its grades stay sealed until the review, the second-look freeze and the unseal step are done. `task.py` registers deterministic scorers only; the grader is called by the grading job. On the author-graded calibration subset, GPT-6 Luna failed its acceptance look at step 1 of the pre-registered ladder, and GPT-6.1 Terra passed at step 2 and is the grader of record ([`docs/evidence/calibration/`](docs/evidence/calibration/)).
+- **The LLM grades are sealed.** The grading job has graded the evaluation run, and its grades stay sealed until the unseal step. `task.py` registers deterministic scorers only; the grader is called by the grading job. On the author-graded calibration subset, GPT-6 Luna failed its acceptance look at step 1 of the pre-registered ladder, and GPT-6.1 Terra passed at step 2 and is the grader of record ([`docs/evidence/calibration/`](docs/evidence/calibration/)).
 - **Robustness is not scored in Phase 1** (decision D-R19, 2026-11-14). The structured-field diff across input perturbations is not built, and no Phase 1 run generates perturbed inputs, so the dimension has no anchor and enters the gates at p = 1.
 - **The extractor's review and false-fail rates are measured on the dev pilot only.** The vocabulary is a fixed, hashed list, and its residual is declared in §6; the pilot record holds both rates for the dev split, and evaluation-split rates come only from the tagged runs.
 
@@ -317,7 +317,7 @@ Each item in the first two groups has a roadmap entry below.
 - [x] **v0.1.0: evaluation dataset.** The 54 hand-written cases, labeled under Branch B (the author labels them and re-labels after at least 48 hours) with intra-rater kappa on per-item eligibility and its case bootstrap CI, earning the name Self-verified only when kappa is at least 0.70 (an undefined kappa earns neither name), frozen under a dataset SemVer. Frozen as dataset 0.1.0 on 2026-11-21.
 - [ ] **v0.1.0: calibrated grading.** The calibration subset, the LLM-graded sub-dimensions behind the §7 gates, grader test-retest and the bias audit. The grader of record passed its acceptance look on 2026-11-22, and the grading job has graded the evaluation run; the run-level §7 gates stay sealed until the unseal step.
 - [ ] **After Phase 1: robustness anchor.** Structured-field equality across whitespace, casing and line-order perturbations, through a new tagged pre-registration. Phase 1 does not score Robustness (decision D-R19, 2026-11-14).
-- [ ] **v0.1.0: primary runs.** The worker, three model baselines and the template reference row on the evaluation split, with Scout scanners validated against hand labels and every hypothesis reported as it falls. The worker runs and the grading are done; the review, the second-look freeze, the Scout scan, the unseal step and the report are open.
+- [ ] **v0.1.0: primary runs.** The worker, three model baselines and the template reference row on the evaluation split, with Scout scanners validated against hand labels and every hypothesis reported as it falls. The worker runs, the grading, the review and the second-look freeze are done; the judge queue, the unseal step, the Scout scan and the report are open.
 - [ ] **v0.1.0: CI gate.** GitHub Actions on the CI split, keyed by gated-content hash, the A/A estimate, the committed baseline, and a deliberate bad-prompt PR that the gate blocks.
 - [ ] **v0.1.0: dashboard.** Multi-dimensional scores, the content-pass^4 panel, baseline comparison and the failure-mode taxonomy view.
 - [ ] **v1.0.0: Phase 2 action authority.** `policy.md` written and reviewed by a CPA, including whether shortfall and surplus share one band, `PRE-REGISTRATION-PHASE-2.md`, the action layer with severity-weighted scoring and a hard fail on material-weakness-tier under-escalation, and a SOX bridge document.

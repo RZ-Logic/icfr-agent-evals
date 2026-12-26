@@ -78,6 +78,48 @@ def write_sealed(env, small_logs, folder: Path) -> dict:
             "sealed": {"folder": gc.SEALED_FOLDER_NAME, "files": files}}
 
 
+def look_body(step: int, model: str, overall: str) -> dict:
+    """A made-up acceptance look: one kind of number per field, so a mix-up shows."""
+    def dims(make):
+        return {d: make(i) for i, d in enumerate(ur.gp.DIMENSIONS)}
+    return {
+        "grader_step": step, "grader_model": model, "grader_prompt_sha256": "a" * 64, "anchors_sha256": "b" * 64, "records": 8,
+        "gates": {
+            "validity": {"subdimensions": list(ur.gp.DIMENSIONS), "threshold": 0.6, "per_subdimension": dims(lambda i: {
+                "icc_a1": {"estimate": 0.71 + i / 10, "ci_lower": 0.51, "ci_upper": 0.91},
+                "mean_difference": {"mean": -0.25, "ci_lower": -0.5, "ci_upper": 0.0},
+                "distribution": {"grader": {"0": 1, "1": 2, "2": 2, "3": 3}, "human": {"0": 2, "1": 2, "2": 2, "3": 2}}})},
+            "test_retest": {"alpha": {"threshold": 0.8, "per_subdimension": dims(lambda i: {
+                "alpha": 0.83, "bootstrap": {"ci_lower": 0.73, "ci_upper": 0.93}})}},
+            "bias_audit": {"per_subdimension": dims(lambda i: {"failed": i == 1})}},
+        "verdict": {"validity": overall, "test_retest": "PASS", "bias_audit": "PASS", "overall": overall, "next": "n/a"}}
+
+
+def intra_body() -> dict:
+    return {"agreement": "intra-rater (test-retest) agreement", "threshold": 0.6, "records": 8, "per_subdimension": {
+        d: {"icc_a1": {"estimate": 0.77, "ci_lower": 0.67, "ci_upper": 0.87}, "exact_agreement": 7, "n": 8,
+            "mean_difference_regrade_minus_first": {"mean": 0.125, "ci_lower": -0.125, "ci_upper": 0.375}}
+        for d in ur.gp.DIMENSIONS}}
+
+
+LOOKS = {"acceptance-look-step-1.json": look_body(1, "mock/first", "FAIL"),
+         "acceptance-look-step-2.json": look_body(2, "mock/second", "PASS"), "intra-rater-step-1.json": intra_body()}
+
+
+def commit_looks(env, bodies=None, message="Calibration evidence") -> dict:
+    """Commit the look files and return the grader entry the grading evidence holds."""
+    bodies = LOOKS if bodies is None else bodies
+    folder = env.repo / "docs/evidence/calibration"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, body in bodies.items():
+        (folder / name).write_bytes(gc.canonical_bytes(body))
+    git(env.repo, "add", "docs/evidence/calibration")
+    git(env.repo, "commit", "-q", "-m", message, when=LATER)
+    name = "acceptance-look-step-2.json"
+    return {"step": 2, "model": "mock/second", "prompt_sha256": "a" * 64, "anchors_sha256": "b" * 64,
+            "look": {"file": f"docs/evidence/calibration/{name}", "sha256": gc.sha256_file(folder / name), "verdict": "PASS"}}
+
+
 def commit_evidence(env, body: dict) -> None:
     path = env.repo / EVIDENCE_REL
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -91,6 +133,7 @@ def unsealed(small, small_logs):
     commit_second(small)
     sealed = small.root / "grading" / gc.SEALED_FOLDER_NAME
     evidence = write_sealed(small, small_logs, sealed)
+    evidence["grader"], evidence["worker_header_grader_step"] = commit_looks(small), 1
     commit_evidence(small, evidence)
     return SimpleNamespace(env=small, sealed=sealed, evidence=evidence, logs=small_logs)
 

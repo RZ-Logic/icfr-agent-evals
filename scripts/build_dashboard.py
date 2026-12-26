@@ -66,8 +66,6 @@ KNOWN_GAPS: dict[str, tuple[str, str] | None] = {
     "the external CPA/CA baseline (15 cases)": None,
     "disagreement rate and resolution rate": None,
     "route judge exploratory agreement": ("Second opinion on what code sends to the accountant", "an AI check of that step was planned as extra and has not run"),
-    "acceptance-look judge statistics (test-retest alpha, bias audit, intra-rater ICC, calibration-subset distribution)": (
-        "Earlier tests of the AI grader", "they are in their own evidence files in the repository"),
     "resolution rate": ("How the AI graders' disagreements were settled", "the accountant has not recorded that yet"),
     "Inspect Scout scan results (evaluation awareness, refusals, missing commands) with the scanners' validation accuracy": (
         "Automatic scan of the transcripts", "the scan for refusals and for signs that a model knew it was tested has not run"),
@@ -676,7 +674,7 @@ class Page:
         # A citation left out never fails an answer, so it stands outside the tables.
         left_out = [f"{n} {f['citation_omissions']}" for n, f in zip(self.names, found) if f["citation_omissions"]]
         note = ('<p class="note">"Same wrong answer every time" counts what code can judge, before the review.</p>'
-                + f'<p class="note">A citation left out does not fail an answer, so it is counted apart, in answers: {e(join(left_out))}.</p>'
+                + f'<p class="note">A citation left out does not fail an answer, so it is counted apart, in answers: {e(join(left_out))}. The second look does not confirm these counts.</p>'
                 if left_out else '<p class="note">"Same wrong answer every time" counts what code can judge, before the review.</p>')
         return (self.counts(f"Flagged by code, counted in answers.{of}", by_code) + self.overruled(s)
                 + self.counts("Found by the accountant, counted in answers. Code may have flagged the same answer too.", by_review)
@@ -849,6 +847,13 @@ class Page:
                  f'agreement interval (ICC) reaches {num(bar)}.</p><ul class="plain">{items}</ul>{more}')
         else:
             card("One AI grader against another", self.missing(*self.NO_JUDGE))
+        looks = judge.get("looks")
+        if looks:
+            tested = "".join(f'<li>{mark("ok" if x["verdict"]["overall"] == "PASS" else "bad", "passed" if x["verdict"]["overall"] == "PASS" else "failed")} '
+                             f'<b>{e(x["model"].split("/")[-1])}</b>, tested on {e(x["records"])} answers</li>' for x in looks["looks"])
+            card("The AI grader before it graded", "<p>Each candidate first graded answers the accountant had already scored. It had to agree with the accountant, "
+                 f'give stable scores and pass a check for bias.</p><ul class="plain">{tested}</ul><p>The grades here come from '
+                 f'{e(looks["grader_step"]["model"].split("/")[-1])}.</p>')
         return self.schedule("trust", "H", "Can the grading be trusted?",
                              "One accountant, the author, set the score of record. That is the main limit of this work. These are the checks made on it. "
                              "None replaces a second, independent reviewer.",
@@ -1144,7 +1149,7 @@ details>table{width:calc(100% - 1.6rem)}
 .h4t td{width:40%}
 .h4t .tk{margin-top:.25rem;max-width:300px}
 .lab .pic{width:28%}
-.ev-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:1.25rem;margin-top:1.75rem}
+.ev-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:1.25rem;margin-top:1.75rem}
 .ev{background:var(--sheet);border:1px solid var(--rule);padding:.9rem 1rem}
 .ev h4{font-size:1rem;margin:0 0 .5rem;line-height:1.25}
 .ev p,.ev li{font-size:.9rem;margin:.35rem 0}

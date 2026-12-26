@@ -202,6 +202,9 @@ def sample_payload() -> dict[str, Any]:
                      "excluded": [{"subdimension": COVERAGE, "reason": "below 0.60"}],
                      "complete": {"exclusion": {"gate": {"per_subdimension": {
                          GROUNDING: _icc(0.78, 0.70, 0.84), COVERAGE: _icc(0.61, 0.49, 0.71)}}}}}},
+                  "looks": {"looks": [{"step": 1, "model": "made-up/grader-one", "records": 60, "verdict": {"overall": "FAIL"}},
+                                      {"step": 2, "model": "made-up/grader-two", "records": 60, "verdict": {"overall": "PASS"}}],
+                            "grader_step": {"model": "made-up/grader-two"}},
                   "disagreement": {"pair_rate": {"tagged": 19, "denominator": 160, "rate": 19 / 160}},
                   "accountants": {"n": 15, "not_returned": [], "excluded": [COVERAGE], "accountants": {"A": accountant, "B": second}, "between_accountants": {
                       "A and B": {GROUNDING: _pair(15, 11, 15, 0.07, 0.8), COVERAGE: _pair(15, 9, 14, -0.07, 0.62)}}}},
