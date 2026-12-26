@@ -17,8 +17,8 @@ picks it. Each of the 15 slots also gets one evaluated model (every model three 
 and an order of its four epochs. The public selection file under docs/evidence lists the case
 ids, the seed, the rule and the SHA-256 of the assignment file. The assignment file goes to
 --private-dir, because it names the model behind each slot; anyone can rebuild it from the
-public seed and this script, so a grader is asked not to read the repository before the grades
-are in. draw reads case ids and case kinds only: no log, grade, verdict or score.
+public seed and this script. A grader is not given the repository's address (decision D-R28).
+draw reads case ids and case kinds only: no log, grade, verdict or score.
 
 build. Refuses unless the selection file is committed and unchanged, it equals a fresh draw and
 the assignment file hashes to it. A slot shows the first epoch in its order whose output parses
@@ -190,6 +190,24 @@ def pick_outputs(cases: Mapping[str, Mapping[str, Sequence[str]]], slots: Sequen
     return out
 
 
+def record_codes(count: int, seed: int, grader: str) -> list[str]:
+    """This grader's record codes, in slot order."""
+    rng = random.Random(f"{seed}|{grader}|codes")
+    taken: set[str] = set()
+    return [jdb.record_code(rng, taken) for _ in range(count)]
+
+
+def expected_records(public: bytes, assignment: bytes, output_of: Any, grader: str) -> list[dict]:
+    """The records the draw gives this grader, in slot order, without the page: code, slot,
+    case, model, epoch and the output's SHA-256. scripts/cpa_compare.py holds a plan to them."""
+    selection = json.loads(public)
+    picked = pick_outputs(selection["cases"], json.loads(assignment)["slots"], output_of)
+    codes = record_codes(len(picked), selection["seed"], grader)
+    return [{"code": code, **{k: p[k] for k in ("slot", "sample_id", "worker_model", "epoch")},
+             "output_sha256": hashlib.sha256(p["worker_output"].encode("utf-8")).hexdigest()}
+            for code, p in zip(codes, picked)]
+
+
 def page_records(picked: Sequence[Mapping[str, Any]], case_of: Any, seed: int, grader: str) -> list[dict]:
     """The page's records, with this grader's own codes and order. case_of(case id) gives
     (case file text, metadata)."""
@@ -202,10 +220,8 @@ def page_records(picked: Sequence[Mapping[str, Any]], case_of: Any, seed: int, g
         records.append({**p, "_narrative": str(parse.parsed["narrative"]), "_case_input": text,
                         "_case_facts": rf.facts_payload(rf.case_facts(metadata)),
                         "_output_facts": rf.facts_payload(rf.output_facts(metadata, parse.parsed))})
-    rng = random.Random(f"{seed}|{grader}|codes")
-    taken: set[str] = set()
-    for r in records:
-        r["code"] = jdb.record_code(rng, taken)
+    for r, code in zip(records, record_codes(len(records), seed, grader)):
+        r["code"] = code
     order = list(range(len(records)))
     random.Random(f"{seed}|{grader}|order").shuffle(order)
     for pos, i in enumerate(order, start=1):
@@ -230,8 +246,8 @@ INTRO: tuple[str, ...] = (
     "suspense entries and prior-period adjustments never count here, even where practice would allow them.",
     "The facts sheet holds values from the answer key, such as which items count. The writer did not see them. If one "
     "looks wrong to you, say so in the note.",
-    "Please grade alone. Do not use an AI tool, do not discuss the records, and do not look the project up until you "
-    "have sent your grades. No number of high or low grades is expected.",
+    "Please grade alone. Do not use an AI tool, and do not discuss the records. No number of high or low grades is "
+    "expected.",
     "Your answers stay in this browser as you go. Press Start timer when you begin and Stop timer when you take a break. "
     "At the end, press Save grades and Save time log, and send both files back.",
 )

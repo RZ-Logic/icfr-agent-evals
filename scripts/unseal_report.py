@@ -5,6 +5,7 @@ Usage:
          --worker LABEL=PATH [--worker LABEL=PATH ...] --template PATH
          --packet-dir D --second-look-dir D2 [--blind-check-dir D3] [every other scripts/run_report.py option]
          [--judge-queue-dir runs/reviews/<run-id>-judge-queue [--judge-queue-evidence PATH]]
+         [--cpa-dir DIR --cpa-connection A=TEXT [--cpa-connection B=TEXT]]
 
 The sealed results of the grading job are opened here and nowhere else. The step refuses
 unless, in this order:
@@ -40,6 +41,11 @@ the dispositions evidence file is committed (default
 docs/evidence/grading/judge-queue-2026-11-21.json in --repo), dispositions.csv in that folder
 hashes to it, the evidence names this run and the sealed queue.json, and its unit ids and
 values fit the recomputed queue; that refusal is a refusal of the whole step.
+
+With --cpa-dir, the step also prints the external CPA/CA baseline (decision D-R27): each
+accountant's grades on the 15 drawn cases beside the graders', with the connection to the
+author given in --cpa-connection. Its checks are listed in scripts/cpa_compare.py; one that
+fails refuses the whole step. The 15 cases set no threshold.
 
 Exit codes: 0 report printed, 3 refused, bad arguments included (nothing from the sealed folder
 is printed).
@@ -225,7 +231,37 @@ def recompute(folder: pathlib.Path, evidence: Mapping[str, Any], *,
         if gc.canonical_bytes(bodies[name]) != (folder / name).read_bytes():
             raise Refused(f"the recomputed {name} differs from the sealed one")
     return {"plan": plan, "aggregates": bodies[gc.SEALED_AGGREGATES], "queue": bodies[gc.SEALED_QUEUE]["items"],
-            "worker_logs": unit_map["worker_logs"]}
+            "worker_logs": unit_map["worker_logs"], "replies": replies}
+
+
+def accountant_block(cpa_dir: Any, connections: Mapping[str, str], got: Mapping[str, Any], workers: Sequence[Any],
+                     repo: pathlib.Path) -> dict[str, Any]:
+    """The external CPA/CA baseline beside the graders (scripts/cpa_compare.py). Each plan is
+    held to the draw, made again here from the first manifest and the worker logs given."""
+    cc, cb = _load("cpa_compare"), _load("cpa_baseline")
+    samples = {(w.model, str(s.id), int(s.epoch)): s for w in workers for s in w.log.samples or ()}
+
+    def output_of(model: str, case: str, epoch: int) -> str | None:
+        s = samples.get((model, case, epoch))
+        return gc.completion(s) if s is not None and gc.classify_generation(s) == gc.GEN_GRADEABLE else None
+
+    def expected(letter: str, committed: bytes) -> list[dict]:
+        public, assignment = cb.selection_bodies(cb.eval_kinds(), (repo / cb.FIRST_MANIFEST).read_bytes())
+        if public != committed:
+            raise cc.CompareError("the committed selection file is not what the draw gives")
+        try:
+            return cb.expected_records(public, assignment, output_of, letter)
+        except cb.Refused as e:
+            raise cc.CompareError(str(e)) from e
+
+    try:
+        return cc.comparison_block(pathlib.Path(cpa_dir), repo, connections, ci=_load("calibration_import"),
+                                   committed_gap=rr.load_report_figures().committed_gap, units=got["plan"]["units"],
+                                   grader_replies=got["replies"]["grader"],
+                                   calibrator_replies=got["replies"]["calibrator"], expected=expected,
+                                   excluded=[x["subdimension"] for x in got["aggregates"]["gate"]["excluded"]])
+    except (cc.CompareError, OSError) as e:
+        raise Refused(f"accountant baseline: {e}") from e
 
 
 # --- The judge block --------------------------------------------------------------------------
@@ -327,7 +363,8 @@ def judge_lines(block: Mapping[str, Any]) -> list[str]:
 
 def judge_block(checks: Any, workers: Sequence[Any], *, sealed_dir: Any, evidence_path: pathlib.Path,
                 repo: pathlib.Path, resamples: int = gs.BOOTSTRAP_RESAMPLES, judge_queue_dir: Any = None,
-                judge_queue_evidence: Any = None) -> dict[str, Any]:
+                judge_queue_evidence: Any = None, cpa_dir: Any = None,
+                cpa_connections: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Every check of steps 2 to 6, then the block run_report prints. Called by
     run_report.build_report only when both freeze checks pass. With judge_queue_dir, the
     recorded queue dispositions are checked against the recomputed queue and reported as
@@ -362,10 +399,21 @@ def judge_block(checks: Any, workers: Sequence[Any], *, sealed_dir: Any, evidenc
         "still_not_available": still,
     }
     block["text"] = judge_lines(block)
+    if cpa_dir is not None:
+        block["accountants"] = accountant_block(cpa_dir, cpa_connections or {}, got, workers, repo)
+        block["text"] += _load("cpa_compare").comparison_lines(block["accountants"])
+        block["fills"] = [rr.CPA_ITEM]
     return block
 
 
 # --- CLI ----------------------------------------------------------------------------------------
+
+def _connection(text: str) -> tuple[str, str]:
+    letter, sep, words = text.partition("=")
+    if not sep or len(letter) != 1 or not letter.isupper() or not words.strip():
+        raise argparse.ArgumentTypeError(f"expected X=TEXT, got {text!r}")
+    return letter, words.strip()
+
 
 def parser() -> argparse.ArgumentParser:
     p = rr.parser()
@@ -379,6 +427,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--judge-queue-evidence", default=None,
                    help=f"the committed dispositions evidence file (default "
                         f"{JUDGE_QUEUE_EVIDENCE_DEFAULT.as_posix()} in --repo); used with --judge-queue-dir")
+    p.add_argument("--cpa-dir", default=None,
+                   help="the private accountant folder holding plan-X.json and grades-X.csv (scripts/cpa_baseline.py)")
+    p.add_argument("--cpa-connection", action="append", type=_connection, default=None, metavar="X=TEXT",
+                   help="any connection of accountant X to the author, \"none\" included; one per grades file")
     return p
 
 
@@ -386,15 +438,21 @@ def main(argv: Sequence[str] | None = None, *, resamples: int = gs.BOOTSTRAP_RES
     args = parser().parse_args(argv)
     repo = pathlib.Path(args.repo) if args.repo else REPO
     evidence_path = pathlib.Path(args.grading_evidence) if args.grading_evidence else repo / EVIDENCE_DEFAULT
+    connections = dict(args.cpa_connection or ())
 
     def judge(checks: Any, workers: Sequence[Any]) -> dict[str, Any]:
         return judge_block(checks, workers, sealed_dir=args.sealed_dir, evidence_path=evidence_path, repo=repo,
                            resamples=resamples, judge_queue_dir=args.judge_queue_dir,
-                           judge_queue_evidence=args.judge_queue_evidence)
+                           judge_queue_evidence=args.judge_queue_evidence, cpa_dir=args.cpa_dir,
+                           cpa_connections=connections)
 
     try:
         if args.judge_queue_evidence is not None and args.judge_queue_dir is None:
             raise Refused("--judge-queue-evidence needs --judge-queue-dir")
+        if args.cpa_connection and args.cpa_dir is None:
+            raise Refused("--cpa-connection needs --cpa-dir")
+        if len(connections) != len(args.cpa_connection or ()):
+            raise Refused("two --cpa-connection values for one accountant")
         workers = [rr.LogInput(label, path, rr.read_log(path, f"worker {label}"), "worker")
                    for label, path in args.worker]
         template = rr.LogInput("template", args.template, rr.read_log(args.template, "template"), "template")

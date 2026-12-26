@@ -52,7 +52,11 @@ confirmed), the template baseline as a reference row (its review-settled and
 audit-adjusted figures too when the record names its run; when it does not and its log
 routes, the row says it is not review-settled), each log's header revision commit beside
 the manifest's run commit, and H3 (icfr_agent_evals/h3.py) on the review-settled,
-audit-adjusted and before-D-R9 readings with the second-look gate per worker. On the
+audit-adjusted and before-D-R9 readings with the second-look gate per worker. It also prints
+Sample Consistency with FM-007, the H1, H2 and H4 verdicts, the labeling kappa with the name
+the labeled subset earns, and, when an amendment is recorded, the amended figures beside the
+frozen ones (scripts/report_figures.py; a recorded amendment that fails a check is refused). A
+dev rehearsal prints Sample Consistency and an H4 line marked as a rehearsal. On the
 evaluation split a missing archive URL or date prints an INCOMPLETE heading, and so does a
 frozen record that does not name the template run (decision D-R20: the template baseline
 goes in the review packet); the exit code is unchanged. An item the repository cannot
@@ -82,15 +86,15 @@ A frozen record that passes both checks but does not cover a worker log
 
 Exit codes:
   0  report printed (the withheld path included)
-  3  refused: a missing or unreadable log, an evaluation-split log without the unlock,
-     an evaluation-split log that does not hold the 200 cases of section 4, a worker log
-     whose model events record more than one reasoning mode, logs on different splits,
-     a log that is not a whole successful run at k = 4, a
-     worker log off the section 5 run configuration, logs whose Task version or dataset
-     content differ, two worker logs of one model, a template log that is not the
-     template baseline (or a worker log that is), a record that passes both checks but
-     does not cover a worker log, an output path that cannot be written, a help
-     request, or any argument error
+  3  refused: a recorded amendment that is incomplete or fails a check, a missing or
+     unreadable log, an evaluation-split log without the unlock, an evaluation-split log
+     that does not hold the 200 cases of section 4, a worker log whose model events record
+     more than one reasoning mode, logs on different splits, a log that is not a whole
+     successful run at k = 4, a worker log off the section 5 run configuration, logs whose
+     Task version or dataset content differ, two worker logs of one model, a template log
+     that is not the template baseline (or a worker log that is), a record that passes
+     both checks but does not cover a worker log, an output path that cannot be written, a
+     help request, or any argument error
 """
 
 from __future__ import annotations
@@ -116,6 +120,8 @@ from icfr_agent_evals.reliability import GateError
 EXIT_OK, EXIT_REFUSED = 0, 3
 SCRIPTS_DIR = Path(__file__).resolve().parent
 PILOT_REPORT_SCRIPT = SCRIPTS_DIR / "pilot_report.py"
+REPORT_FIGURES_SCRIPT = SCRIPTS_DIR / "report_figures.py"
+REVIEW_AMEND_SCRIPT = SCRIPTS_DIR / "review_amend.py"
 K = rel.PREREGISTERED_K
 EVAL_SPLIT, DEV_SPLIT = "eval", "dev"
 ALL = "all"
@@ -140,7 +146,10 @@ SENSITIVITY_KINDS: tuple[str, ...] = (*RECORD_KINDS, trials.ROUTE_BLIND)
 WITHHELD = ("withheld: no review-settled or audit-adjusted figure is computed or read until the first record "
             "and the second look are both frozen and checked (pre-registration section 8)")
 REHEARSAL = "REHEARSAL on the dev split, not an evaluation run"
-# Section 8 items this repository cannot compute yet, each with its reason.
+LABELING_ITEM = "the labeling kappa, the adjudicated-case count and the name the 54-case labeled subset earns"
+CPA_ITEM = "the external CPA/CA baseline (15 cases)"
+AMENDED_LABEL = "amended, never the score of record; the frozen figures above stay of record (decision D-M)"
+# Section 8 items this report cannot give, each with its reason.
 NOT_AVAILABLE: dict[str, str] = {
     "judge-gate results per sub-dimension": (
         "no Phase 1 scorer calls the grader yet, so the logs hold no grader score; the judge-trust statistics "
@@ -148,25 +157,14 @@ NOT_AVAILABLE: dict[str, str] = {
     "route judge exploratory agreement": (
         "the route judge has not run: it runs only after both freezes, through its own package job, and no such "
         "job exists in this repository yet"),
-    "labeling kappa and the adjudicated-case count": (
-        "computed from the Branch B labeling record by scripts/labeling_kappa.py, not from run logs"),
-    "the name the 54-case labeled subset earns (Verified, Self-verified or neither)": (
-        "it follows from the labeling record and its kappa, which this report does not read; the subset is printed "
-        "as difficulty_bearing"),
-    "the sample-level FM-007 count": (
-        "this report does not compute it; FM-007 is a Sample Consistency outcome (icfr_agent_evals/consistency.py), "
-        "which this report does not run"),
-    "Sample Consistency and the H4 line (section 2)": (
-        "this report does not run the Sample Consistency calibration or its per-arm ROC AUC with the DeLong "
-        "interval; icfr_agent_evals/consistency.py computes them from the logs"),
-    "the H1 verdict, and the H1 means under the rule before D-R9": (
-        "this report prints the review-settled and audit-adjusted anchor means per subset under D-R9 only and gives "
-        "no H1 verdict; trials.subset_anchor_means gives the means under the rule before D-R9"),
-    "the H2 count (section 2)": (
-        "this report prints no H2 line; trials.audited_code_counts gives the H2 codes on the adversarial cases that "
-        "the code audit rules real_error, from the frozen record"),
-    "FM-002 by direction and FM-008 per subset": (
-        "printed over all cases only, not per subset"),
+    LABELING_ITEM: (
+        "they follow from the committed labeling record, which this report could not read"),
+    CPA_ITEM: (
+        "the accountants' grades are not in the run logs or the review record; scripts/unseal_report.py --cpa-dir "
+        "reports them beside the graders' (decision D-R27)"),
+    "Inspect Scout scan results (evaluation awareness, refusals, missing commands) with the scanners' validation accuracy": (
+        "the scans of the evaluation transcripts have not run, and their results would not be in the run logs or the "
+        "review record this report reads"),
     "disagreement rate and resolution rate": (
         "the disagreement queue is not in the run logs or the review record this report reads"),
 }
@@ -183,16 +181,11 @@ class Refused(Exception):
 
 # --- Sibling scripts, loaded by path ------------------------------------------------------------
 
-@lru_cache(maxsize=1)
-def load_pilot_report() -> Any:
-    """scripts/pilot_report.py under a private name: the first-record check path
-    (freeze_commit_gaps, running_package_gap, package_code_gaps, load_review_freeze) and
-    check_same_content. Its behaviour is not changed; it stays dev-pilot only."""
-    name = "pilot_report_for_run_report"
+def _load_sibling(name: str, path: Path) -> Any:
     existing = sys.modules.get(name)
     if existing is not None:
         return existing
-    spec = importlib.util.spec_from_file_location(name, PILOT_REPORT_SCRIPT)
+    spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[name] = mod
     try:
@@ -201,6 +194,24 @@ def load_pilot_report() -> Any:
         sys.modules.pop(name, None)
         raise
     return mod
+
+
+@lru_cache(maxsize=1)
+def load_pilot_report() -> Any:
+    """scripts/pilot_report.py under a private name: the first-record check path
+    (freeze_commit_gaps, running_package_gap, package_code_gaps, load_review_freeze) and
+    check_same_content. Its behaviour is not changed; it stays dev-pilot only."""
+    return _load_sibling("pilot_report_for_run_report", PILOT_REPORT_SCRIPT)
+
+
+def load_report_figures() -> Any:
+    """scripts/report_figures.py: H1, H2, H4, Sample Consistency, labeling and amendments."""
+    return _load_sibling("report_figures_for_run_report", REPORT_FIGURES_SCRIPT)
+
+
+def load_review_amend() -> Any:
+    """scripts/review_amend.py: the amendment columns, row checks and amended record."""
+    return _load_sibling("review_amend_for_run_report", REVIEW_AMEND_SCRIPT)
 
 
 def load_review_freeze() -> Any:
@@ -705,6 +716,8 @@ def log_only_block(item: LogInput) -> tuple[dict[str, Any], dict[str, trials.Tri
         "epochs": epoch_counts(item.log),
         # reliability.fm_counts: FM-000 on an errored epoch included (decision D-R20, evaluate_trial)
         "fm_counts": r.fm_counts, "fm002_by_direction": r.fm002_by_direction,
+        "fm002_by_subset": load_report_figures().fm002_by_subset(
+            r.trials, {str(s.id): _kind_of_sample(s) for s in item.log.samples}, subsets_of, SUBSETS),
     }
     return payload, reports
 
@@ -876,6 +889,7 @@ def record_block(item: LogInput, record: Any, run_id: str,
                                trials.AUDIT_ADJUSTED: defect_rows(audit, defects, label),
                                trials.ROUTE_BLIND: defect_rows(log_reports[trials.ROUTE_BLIND], defects)},
         "fm008_review_settled": list(settled.fm008),
+        "fm008_by_subset": {s: len(sub_report(settled, s).fm008) for s in SUBSETS if sub_report(settled, s).n},
         "anchor_means": {trials.REVIEW_SETTLED: anchor_rows(settled), trials.AUDIT_ADJUSTED: anchor_rows(audit)},
         "citation_pass4": citation_rows(log_reports[trials.ROUTE_BLIND], settled),
         "review_found": review_found_rows(settled),
@@ -1036,6 +1050,66 @@ def h3_block(workers: Sequence[LogInput], reports: Mapping[str, Mapping[str, tri
     }
 
 
+# --- H1, H2 and the amended figures ------------------------------------------------------------------
+
+def h1_from_reports(workers: Sequence[LogInput], reports: Mapping[str, Mapping[str, trials.TrialReport]],
+                    gates: Mapping[str, str | None]) -> dict[str, Any]:
+    """H1 on the primary worker's synthetic cases (scripts/report_figures.py h1_block)."""
+    label = next((w.label for w in workers if w.model == roster.WORKER), None)
+    pair = [sub_report(reports[label][kind], SYNTHETIC) for kind in RECORD_KINDS] if label else [None, None]
+    return load_report_figures().h1_block(*pair, gates.get(label) if label else None)
+
+
+def h2_from_record(workers: Sequence[LogInput], reports: Mapping[str, Mapping[str, trials.TrialReport]],
+                   checks: Checks) -> dict[str, Any]:
+    """H2 on every worker's adversarial cases (scripts/report_figures.py h2_block)."""
+    rows = {}
+    for w in workers:
+        settled = sub_report(reports[w.label][trials.REVIEW_SETTLED], ADVERSARIAL)
+        found = review_found_rows(settled).get(ADVERSARIAL) or {}
+        rows[w.model] = {"cases": settled.n, "review_found": found.get("codes", {}),
+                         "narrative_wrong": found.get("whole_narrative_wrong_epochs", 0),
+                         "citation_omissions": found.get("citation_omissions", 0),
+                         "audited": trials.audited_code_counts(w.log, checks.record, run_id=checks.run_ids[w.label])}
+    return load_report_figures().h2_block(rows)
+
+
+def amended_block(amendment: Mapping[str, Any], workers: Sequence[LogInput], checks: Checks,
+                  gates: Mapping[str, str | None],
+                  frozen: Mapping[str, Mapping[str, trials.TrialReport]],
+                  template: LogInput | None = None) -> dict[str, Any]:
+    """Every figure an amendment can change, on the amended record beside the frozen ones
+    (decision D-M): the review-settled and audit-adjusted figures with the unchanged route-blind
+    one (section 6 reports the three together), the sensitivity row, the review-found counts,
+    FM-008, H1 and H3, and the template baseline's row when the record names its run. The H2
+    verdict reads the code audit and H4 the log, which no amendment changes. The second look
+    looked at the frozen verdicts, and each label says so."""
+    rf = load_report_figures()
+    out: dict[str, Any] = {"label": AMENDED_LABEL, **rf.amendment_summary(amendment), "workers": {}, "template": None}
+    reports: dict[str, dict[str, trials.TrialReport]] = {}
+    keep = ("figures", "defect_sensitivity", "second_look_label", "anchor_means", "review_found", "fm008_by_subset")
+
+    def on_amended(item: LogInput, seen: str) -> tuple[dict[str, Any], dict[str, trials.TrialReport]]:
+        _, log_reports = log_only_block(item)
+        block, found = record_block(item, amendment["record"], checks.run_ids[item.label], log_reports,
+                                    label=f"{AMENDED_LABEL}; the frozen verdicts: {seen}")
+        row = {"model": item.model, **{k: block[k] for k in keep}}
+        row["figures"] = {**row["figures"], trials.ROUTE_BLIND: pass_rows(log_reports[trials.ROUTE_BLIND])}
+        return row, found
+
+    for w in workers:
+        row, reports[w.label] = on_amended(w, second_look_label(gates[w.label]))
+        old = frozen[w.label][trials.REVIEW_SETTLED].pass_k
+        new = reports[w.label][trials.REVIEW_SETTLED].pass_k
+        out["workers"][w.label] = {
+            **row, "cases_now_passing": sum(new[c] > old[c] for c in old), "cases_now_failing": sum(new[c] < old[c] for c in old)}
+    if template is not None and checks.run_ids.get(template.label) is not None:
+        out["template"], _ = on_amended(template, second_look_label(None, template=True))
+    out["h1"] = h1_from_reports(workers, reports, gates)
+    out["h3"] = rf.relabel_amended(h3_block(workers, reports, gates))
+    return out
+
+
 # --- Text -----------------------------------------------------------------------------------------
 
 def _ci(row: Mapping[str, Any]) -> str:
@@ -1048,9 +1122,9 @@ def _sub(subset: str) -> str:
     return f"{subset} ({note})" if note else subset
 
 
-def _figure_lines(kind: str, rows: Mapping[str, Any], label: str | None = None) -> list[str]:
+def _figure_lines(kind: str, rows: Mapping[str, Any], label: str | None = None, role: str | None = None) -> list[str]:
     tag = f"; {label}" if label else ""
-    lines = [f"  {FIGURE_NAMES[kind]} content-pass^4, {FIGURE_ROLES[kind]}{tag}:"]
+    lines = [f"  {FIGURE_NAMES[kind]} content-pass^4, {role or FIGURE_ROLES[kind]}{tag}:"]
     for subset in _present(rows):
         r = rows[subset]
         lines.append(f"    {_sub(subset)}: {_ci(r)}; under the rule before D-R9 {_ci(r['before_d_r9'])}")
@@ -1136,20 +1210,27 @@ def _defect_lines(block: Mapping[str, Any]) -> list[str]:
     return lines
 
 
-def _record_lines(block: Mapping[str, Any]) -> list[str]:
-    lines: list[str] = []
-    label = block.get("second_look_label")
-    for kind in RECORD_KINDS:
-        lines.extend(_figure_lines(kind, block["figures"][kind], label))
-    lines.extend(_defect_lines(block))
-    lines.append(f"  FM-008 on the review-settled trial: {len(block['fm008_review_settled'])}")
-    lines.extend(_anchor_mean_lines(block, label))
+def _review_found_lines(block: Mapping[str, Any]) -> list[str]:
+    lines = []
     for subset in _present(block["review_found"]):
         r = block["review_found"][subset]
         codes = ", ".join(f"{c} {n}" for c, n in r["codes"].items()) or "none"
         lines.append(f"  review-found, {_sub(subset)} (counted apart from code-caught): codes {codes}; citation "
                      f"omissions {r['citation_omissions']}; whole-narrative wrong epochs "
                      f"{r['whole_narrative_wrong_epochs']}")
+    return lines
+
+
+def _record_lines(block: Mapping[str, Any]) -> list[str]:
+    lines: list[str] = []
+    label = block.get("second_look_label")
+    for kind in RECORD_KINDS:
+        lines.extend(_figure_lines(kind, block["figures"][kind], label))
+    lines.extend(_defect_lines(block))
+    lines.append(f"  FM-008 on the review-settled trial: {len(block['fm008_review_settled'])}; per subset "
+                 f"{block['fm008_by_subset']}")
+    lines.extend(_anchor_mean_lines(block, label))
+    lines.extend(_review_found_lines(block))
     tables = block["record_tables"]
     for subset in _present(tables):
         t = tables[subset]
@@ -1194,6 +1275,60 @@ def _second_look_lines(sl: Mapping[str, Any], rid: str | None) -> list[str]:
             f"not second-looked"]
 
 
+def _h3_lines(hb: Mapping[str, Any], mark: str = "") -> list[str]:
+    if not hb["computed"]:
+        return [f"{mark}H3 not computed: {hb['reason']}"]
+    lines = [mark + hb["text"][name] for name in h3.READINGS if name in hb["text"]]
+    labels = hb["robustness"].get("labels")
+    if "not_given" in hb["robustness"]:
+        lines.append(f"H3 robustness: {hb['robustness']['not_given']}")
+    else:
+        lines.append("H3 robustness: " + (", ".join(labels) if labels else "the three readings give one ordering"))
+    lines.append(f"H3 anchor cells read as 0 because unscored (an unscored epoch with no sample error; an "
+                 f"errored epoch is a format break, FM-000, scored 0 by decision D-R20), per reading and "
+                 f"model: {hb['unscored']}")
+    return lines
+
+
+def _amended_row_lines(row: Mapping[str, Any]) -> list[str]:
+    label = row["second_look_label"]
+    lines = [f"  {label}"]
+    lines.extend(_figure_lines(trials.REVIEW_SETTLED, row["figures"][trials.REVIEW_SETTLED], "amended",
+                               "beside the score of record"))
+    lines.extend(_figure_lines(trials.AUDIT_ADJUSTED, row["figures"][trials.AUDIT_ADJUSTED], "amended"))
+    lines.extend(_figure_lines(trials.ROUTE_BLIND, row["figures"][trials.ROUTE_BLIND],
+                               "read from the log alone, so no amendment changes it"))
+    lines.extend(_defect_lines({**row, "second_look_label": "amended"}))
+    lines.append(f"  FM-008 on the amended review-settled trial, per subset {row['fm008_by_subset']}")
+    lines.extend(_anchor_mean_lines(row, "amended"))
+    lines.extend(_review_found_lines(row))
+    return lines
+
+
+def _amended_lines(block: Mapping[str, Any]) -> list[str]:
+    rf = load_report_figures()
+    lines = [f"== Amended figures: {block['label']}",
+             f"amendment manifest {block['manifest']} sha256 {block['manifest_sha256']}, commit {block['commit']}; "
+             f"{block['rows']} row(s) {block['transitions']}; of {block['second_look_disagreements']} second-look "
+             f"disagreements, amended {block['disagreements_amended']}, unresolved {block['disagreements_unresolved']}, "
+             f"first verdict kept {block['disagreements_first_verdict_kept']}; reviewer {block['reviewer']}, "
+             f"{block['date']}",
+             "The H2 verdict reads the code audit and H4 the log alone; no amendment changes either. The review-found "
+             "counts beside H2 can change: the amended ones are below"]
+    for label, w in block["workers"].items():
+        lines.append(f"-- Amended, worker {label}: {w['model']}; cases that now pass {w['cases_now_passing']}, now fail "
+                     f"{w['cases_now_failing']}")
+        lines.extend(_amended_row_lines(w))
+    if block["template"] is not None:
+        lines.append("-- Amended, template baseline (reference row, no model)")
+        lines.extend(_amended_row_lines(block["template"]))
+    lines.append("-- Amended H1")
+    lines.extend(rf.h1_lines(block["h1"], amended=True))
+    lines.append("-- Amended H3")
+    lines.extend(_h3_lines(block["h3"], rf.AMENDED_MARK))
+    return lines
+
+
 def format_report(payload: Mapping[str, Any]) -> str:
     lines: list[str] = []
     head = "RUN REPORT" if payload["split"] == EVAL_SPLIT else f"RUN REPORT ({REHEARSAL})"
@@ -1227,7 +1362,9 @@ def format_report(payload: Mapping[str, Any]) -> str:
         lines.extend("  " + x for x in _figure_lines(trials.CODE_ONLY, w["log"]["figures"][trials.CODE_ONLY]))
         lines.extend(_citation_lines(w["record"]["citation_pass4"] if w.get("record") else w["log"]["citation_pass4"]))
         lines.extend(_epoch_lines(w["log"]["epochs"]))
-        lines.append(f"  FM-002 by direction (code-caught): {w['log']['fm002_by_direction']}")
+        lines.append(f"  FM-002 by direction (code-caught): {w['log']['fm002_by_direction']}; per subset "
+                     f"{w['log']['fm002_by_subset']}")
+        lines.extend(load_report_figures().consistency_lines(w["consistency"], _sub))
         if w.get("record") is None:
             lines.append("  review-settled and audit-adjusted content-pass^4, anchor means, review queue tables, "
                          "review-found counts and code-audit counts: withheld")
@@ -1290,26 +1427,23 @@ def format_report(payload: Mapping[str, Any]) -> str:
             flag = "DIFFERS from the run commit" if r["differs"] else "same commit"
             lines.append(f"  log {r['file_name']} header revision commit {r['revision_commit'] or 'none recorded'} "
                          f"beside the manifest's run commit {r['run_commit'] or 'none recorded'}: {flag}")
-        hb = payload["h3"]
+        rf = load_report_figures()
+        if payload.get("labeling"):
+            lines.append(rf.labeling_line(payload["labeling"]))
+        lines.append("== H1 (section 2)")
+        lines.extend(rf.h1_lines(payload["h1"]))
+        lines.append("== H2 (section 2)")
+        lines.extend(rf.h2_lines(payload["h2"]))
         lines.append("== H3 (section 2)")
-        if not hb["computed"]:
-            lines.append(f"H3 not computed: {hb['reason']}")
-        else:
-            for name in h3.READINGS:
-                if name in hb["text"]:
-                    lines.append(hb["text"][name])
-            labels = hb["robustness"]["labels"]
-            if "not_given" in hb["robustness"]:
-                lines.append(f"H3 robustness: {hb['robustness']['not_given']}")
-            else:
-                lines.append("H3 robustness: " + (", ".join(labels) if labels else
-                                                  "the three readings give one ordering"))
-            lines.append(f"H3 anchor cells read as 0 because unscored (an unscored epoch with no sample error; an "
-                         f"errored epoch is a format break, FM-000, scored 0 by decision D-R20), per reading and "
-                         f"model: {hb['unscored']}")
+        lines.extend(_h3_lines(payload["h3"]))
+    if payload["workers"]:
+        lines.append("== H4 (section 2), one verdict per worker, from the logs alone")
+        lines.extend(load_report_figures().h4_lines({k: w["consistency"] for k, w in payload["workers"].items()}))
+    if payload.get("amended"):
+        lines.extend(_amended_lines(payload["amended"]))
     if payload.get("judge"):
         lines.extend(payload["judge"]["text"])
-    lines.append("== Not available in this repository yet")
+    lines.append("== Not available in this report")
     for item, why in payload["not_available"].items():
         lines.append(f"  {item}: not available; {why}")
     lines.append("RUN REPORT: DONE")
@@ -1354,6 +1488,14 @@ def build_report(workers: Sequence[LogInput], template: LogInput | None, *, pack
         payload["freezes"] = None  # its log list names files; the withheld JSON holds reasons and totals only
         return format_report(payload), payload
     reports: dict[str, dict[str, trials.TrialReport]] = {}
+    amendment = None
+    if not withheld:
+        figures = load_report_figures()
+        try:  # before any record figure: a recorded amendment is read whole or the report is refused
+            amendment = figures.load_amendment(checks, str(packet_dir), str(second_look_dir), repo_path,
+                                               load_review_amend())
+        except figures.FigureError as e:
+            raise Refused(str(e)) from e
     carried = carried_by_run(packet_dir) if not withheld else None
     second_look = second_look_block(second_look_dir, checks) if not withheld else None
     gates: dict[str, str | None] = {}
@@ -1362,7 +1504,8 @@ def build_report(workers: Sequence[LogInput], template: LogInput | None, *, pack
         mode = w.reasoning_mode if w.reasoning_mode is not None else reasoning_mode(w.log, w.name)
         entry: dict[str, Any] = {"model": w.model, "eval_id": w.eval_id, "file_name": w.name, "sha256": w.sha256,
                                  "reasoning_mode": mode, "reasoning_modes_sent": [mode], "run_config": w.run_config,
-                                 "log": log_payload, "record": None}
+                                 "log": log_payload, "record": None,
+                                 "consistency": load_report_figures().consistency_block(w.log, K, subsets_of, SUBSETS)}
         if not withheld:
             rid = checks.run_ids[w.label]
             entry["second_look"] = (second_look["runs"] or {}).get(rid)
@@ -1398,14 +1541,23 @@ def build_report(workers: Sequence[LogInput], template: LogInput | None, *, pack
                           "verdict_distribution_by_route_class": first.get("verdict_distribution_by_route_class")}
         payload["second_look"] = second_look
         payload["freezes"] = freeze_block(checks, args)
+        payload["h1"] = h1_from_reports(workers, reports, gates)
+        payload["h2"] = h2_from_record(workers, reports, checks)
         payload["h3"] = h3_block(workers, reports, gates)
+        payload["amended"] = None if amendment is None else amended_block(amendment, workers, checks, gates, reports,
+                                                                          template)
+        payload["labeling"], why = load_report_figures().labeling_block(repo_path)
+        if payload["labeling"] is not None:
+            payload["not_available"].pop(LABELING_ITEM)
+        else:
+            payload["not_available"][LABELING_ITEM] = why
         payload["revision_commits"] = revision_commit_rows([*workers, *([template] if template else [])],
                                                            str(first.get("run_commit") or ""))
         if split == EVAL_SPLIT:
             payload["incomplete"] = missing_archive_items(payload["freezes"])
         if judge is not None:
             block = dict(judge(checks, workers))
-            for item in JUDGE_FILLS:
+            for item in (*JUDGE_FILLS, *block.pop("fills", ())):
                 payload["not_available"].pop(item, None)
             payload["not_available"].update(block.pop("still_not_available", {}))
             payload["judge"] = block

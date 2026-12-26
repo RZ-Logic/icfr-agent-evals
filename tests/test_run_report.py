@@ -434,7 +434,7 @@ def test_full_path_with_both_checks_passing(small, small_logs):
     for section in ("review-settled content-pass^4", "audit-adjusted content-pass^4", "anchor means",
                     "review queue", "verdict distribution by route class", "second-look gate", "review hours",
                     "bootstrap seed", "blinding check: not run", "first freeze: commit", "== H3 (section 2)",
-                    "H3 not computed", "Not available in this repository yet", "route judge",
+                    "H3 not computed", "Not available in this report", "route judge",
                     "judge-gate results", "Template baseline (reference row", "RUN REPORT: DONE"):
         assert section in text, section
     assert "archive https://web.archive.org/web/1/x" in text
@@ -495,10 +495,9 @@ def test_full_path_with_both_checks_passing(small, small_logs):
         assert f"log {r['file_name']} header revision commit" in text
     # the template row is not in this record and does not route: no review line for it
     assert payload["template"]["record"] is None and "not_review_settled" not in payload["template"]
-    # section 8 primary outcomes this report does not print are listed, with the reason
-    for item in ("the sample-level FM-007 count", "Sample Consistency and the H4 line (section 2)",
-                 "the H1 verdict, and the H1 means under the rule before D-R9", "the H2 count (section 2)",
-                 "disagreement rate and resolution rate"):
+    # section 8 items this report cannot give are listed, with the reason
+    assert set(payload["not_available"]) == set(rr.NOT_AVAILABLE)
+    for item in (rr.LABELING_ITEM, rr.CPA_ITEM, "disagreement rate and resolution rate"):
         assert item in payload["not_available"] and f"  {item}: not available; " in text
 
 
