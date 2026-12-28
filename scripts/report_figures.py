@@ -11,13 +11,18 @@ completeness. The verdict reads the review-settled scores. The audit-adjusted me
 under the rule before D-R9 and the mean of the per-epoch faithfulness minimum stand beside it.
 A different verdict under the rule before D-R9 is reported as not robust to the citation rule.
 An unscored anchor counts as 0. H1 is not tested when the worker's second look is not confirmed
-(decision D-L).
+(decision D-L). Beside the verdict stands how near it is: per anchor, how many more outputs
+falling from 3 to 0 would put the review-settled mean below 2.9.
 
 H2. Code-caught FM-000, FM-001, FM-005, FM-006 and FM-015 on the 24 adversarial cases, only
 where the code audit rules real_error (trials.audited_code_counts). extractor_error, codes with
 no audit row and review-found errors are printed beside and never count. A zero result reads
 "not observed at n = 24", and it needs all four workers. A whole narrative ruled wrong carries no
-code, so its count is printed beside the review-found codes.
+code, so its count is printed beside the review-found codes. Code-caught codes count answers and
+review-found codes count findings, and the lines say so.
+
+H3 is computed by h3.py. Here only its saturation flag is worked out a second time, exactly,
+because a tie can be lost to rounding there; the registered flag stays official (decision D-R29).
 
 H4 and Sample Consistency. consistency.report_from_log and consistency.h4_verdict per worker,
 from the log alone. FM-007 is counted per subset; no case is named.
@@ -44,6 +49,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from icfr_agent_evals import consistency as sc
 from icfr_agent_evals import h3
+from icfr_agent_evals import regression
 from icfr_agent_evals import roster
 from icfr_agent_evals import trials
 
@@ -60,14 +66,24 @@ UNTESTABLE_NOTE = ("discrimination could not be tested on the synthetic arm, so 
 
 H3_OF_RECORD = "the reading H3 is evaluated on (decision D-A)"
 AMENDED_MARK = "amended, never of record: "
+# What icfr_agent_evals/h3.py says of the second look, and what is true of it beside amended figures.
+FROZEN_SECOND_LOOK: tuple[tuple[str, str], ...] = (
+    ("(second look: ", "(second look of the frozen verdicts: "),
+    ("second look confirmed its review-settled figures", "second look confirmed its frozen review-settled figures"),
+    ("second look failed its gate for ", "the second look of the frozen verdicts failed its gate for "),
+    ("no second-look units for ", "no second-look units among the frozen verdicts of "),
+)
 
 
 def relabel_amended(value: Any) -> Any:
-    """The same text, list or mapping, with "the reading H1/H3 is evaluated on" said of the
-    frozen verdicts only: on amended verdicts no reading carries the hypothesis."""
+    """The same text, list or mapping, with "the reading H1/H3 is evaluated on" and the second look
+    said of the frozen verdicts only: on amended verdicts no reading carries the hypothesis, and
+    the second look confirmed no amended figure."""
     if isinstance(value, str):
         for h in ("H1", "H3"):
             value = value.replace(H3_OF_RECORD.replace("H3", h), f"on amended verdicts, beside the reading {h} is evaluated on")
+        for said, true in FROZEN_SECOND_LOOK:
+            value = value.replace(said, true)
         return value
     if isinstance(value, Mapping):
         return {k: relabel_amended(v) for k, v in value.items()}
@@ -78,6 +94,27 @@ def relabel_amended(value: Any) -> Any:
 
 class FigureError(ValueError):
     """An input these blocks must not read; run_report turns it into a refusal."""
+
+
+def digits_apart(value: float | None, threshold: float, digits: int = 4) -> str:
+    """The value with this many decimals, or with as many as show that it is not the threshold it
+    rounds onto."""
+    if value is None:
+        return "undefined"
+    while value != threshold and float(f"{value:.{digits}f}") == threshold and digits < 17:
+        digits += 1
+    return f"{value:.{digits}f}"
+
+
+def clopper_pearson(x: int, n: int) -> list[float] | None:
+    """The exact two-sided 95% interval of x of n; None when n is 0. trials.clopper_pearson sums
+    binomial terms, which overflow above about 1,000 outputs. This one reads the same limits from
+    the incomplete beta function."""
+    if n == 0:
+        return None
+    lo = 0.0 if x == 0 else trials._bisect(lambda p: regression._reg_inc_beta(x, n - x + 1, p, 1 - p), 0.0, 1.0, 0.025)
+    hi = 1.0 if x == n else trials._bisect(lambda p: regression._reg_inc_beta(x + 1, n - x, p, 1 - p), 0.0, 1.0, 0.975)
+    return [lo, hi]
 
 
 # --- H1 -----------------------------------------------------------------------------------------
@@ -110,6 +147,15 @@ def _h1_reading(report: trials.TrialReport, before_d_r9: bool = False) -> dict[s
             "faithfulness_minimum_at_or_above": means[h3.FAITHFULNESS] >= H1_THRESHOLD, "unscored": blank}
 
 
+def zeros_to_fail(report: trials.TrialReport) -> dict[str, int]:
+    """Per anchor: the smallest number of further outputs falling from 3 to 0 that puts its mean
+    over every (case, epoch) below the threshold; 0 when the mean is below it already."""
+    means, _ = _exact_means(report, False)
+    n = len(report.epochs)
+    # (sum - 3 z) / n < threshold first holds at the whole number after (sum - threshold n) / 3
+    return {a: 0 if means[a] < H1_THRESHOLD else (means[a] - H1_THRESHOLD) * n // 3 + 1 for a in ANCHORS}
+
+
 def h1_block(settled: trials.TrialReport | None, audit: trials.TrialReport | None, gate: str | None, *,
              cases: int | None = None) -> dict[str, Any]:
     """H1 from the primary worker's synthetic-case reports (section 2). settled is None when
@@ -131,7 +177,8 @@ def h1_block(settled: trials.TrialReport | None, audit: trials.TrialReport | Non
     robust = holds == readings[h3.BEFORE_D_R9]["all_at_or_above"]
     return {**base, "computed": True, "second_look": gate, "tested": tested, "holds": holds if tested else None,
             "verdict": (HOLDS if holds else DOES_NOT_HOLD) if tested else h3.NOT_TESTED,
-            "robust_to_citation_rule": robust if tested else None, "readings": readings}
+            "robust_to_citation_rule": robust if tested else None, "readings": readings,
+            "zeros_to_fail": zeros_to_fail(settled)}
 
 
 def h1_lines(block: Mapping[str, Any], *, amended: bool = False) -> list[str]:
@@ -159,6 +206,10 @@ def h1_lines(block: Mapping[str, Any], *, amended: bool = False) -> list[str]:
                      + (f"; unscored anchors read as 0: {r['unscored']}" if r["unscored"] else ""))
         if block["tested"] and r["below"]:
             lines.append("    below the threshold: " + ", ".join(h3.ANCHOR_LABELS[a] for a in r["below"]))
+    if not amended:
+        lines.append(f"  further outputs falling from 3 to 0 that would put a review-settled mean below {block['threshold']} "
+                     "(0: it is below already): "
+                     + ", ".join(f"{h3.ANCHOR_LABELS[a]} {n}" for a, n in block["zeros_to_fail"].items()))
     if block["tested"]:
         settled = block["readings"][h3.REVIEW_SETTLED]
         if not block["robust_to_citation_rule"]:
@@ -203,6 +254,11 @@ def _codes(counts: Mapping[str, int]) -> str:
     return ", ".join(f"{c} {n}" for c, n in counts.items()) or "none"
 
 
+REVIEW_CODE_UNITS = ("a review-found code counts findings, not answers: one answer can hold several findings, a finding that "
+                     "records several codes is counted under each, and a combined label such as FM-002/FM-003 is one "
+                     "finding under one label")
+
+
 def h2_lines(block: Mapping[str, Any]) -> list[str]:
     if not block["computed"]:
         return [f"H2 not computed: {block['reason']}"]
@@ -211,12 +267,43 @@ def h2_lines(block: Mapping[str, Any]) -> list[str]:
     lines = [f"H2, {block['cases']} adversarial cases, at least one audited {', '.join(block['codes'])}: "
              f"{block['verdict']}{tail}"]
     for r in block["per_model"].values():
-        lines.append(f"  {r['label']}, epochs by code: ruled real_error {_codes(r['real_error'])}; beside, never "
-                     f"counted: ruled extractor_error {_codes(r['extractor_error'])}, no audit row "
-                     f"{_codes(r['not_audited'])}, review-found codes {_codes(r['review_found'])}, whole "
-                     f"narratives ruled wrong {r['narrative_wrong']}, citation omissions found in review "
-                     f"{r['citation_omissions']}")
+        lines.append(f"  {r['label']}, answers (one try of one case) by code-caught code: ruled real_error "
+                     f"{_codes(r['real_error'])}; beside, never counted: ruled extractor_error "
+                     f"{_codes(r['extractor_error'])}, no audit row {_codes(r['not_audited'])}, answers with a whole "
+                     f"narrative ruled wrong {r['narrative_wrong']}; review findings, never counted: ruled wrong, by code, "
+                     f"{_codes(r['review_found'])}, ruled citation omission {r['citation_omissions']}")
+    lines.append(f"  units: a code-caught code counts once per answer; {REVIEW_CODE_UNITS}")
     return lines
+
+
+# --- H3: the exact saturation rule -----------------------------------------------------------------
+
+def saturation_exact(reports_by_model: Mapping[str, Mapping[str, trials.TrialReport]], reading: str) -> dict[str, bool]:
+    """Per anchor: whether the Sonnet 5.5 and Opus 5.5 difference lies within one standard error,
+    worked out in exact fractions. h3.py compares two floats, so rounding can lose a tie, which
+    counts as saturation (decision D-R20). With z the difference of one case summed over its tries,
+    the mean lies within one standard error exactly when (sum of z)^2 <= sum of z^2.
+    reports_by_model holds each model's review-settled and audit-adjusted report; reading is one of
+    h3.READINGS, and h3.table_from_reports builds the scores that reading compares."""
+    kind = trials.AUDIT_ADJUSTED if reading == h3.AUDIT_ADJUSTED else trials.REVIEW_SETTLED
+    table, _ = h3.table_from_reports({m: reports_by_model[m][kind] for m in h3.SATURATION_PAIR},
+                                     before_d_r9=reading == h3.BEFORE_D_R9)
+    low, high = (table[m] for m in h3.SATURATION_PAIR)
+    out = {}
+    for anchor in ANCHORS:
+        z = [sum(map(Fraction, high[sid].epochs[anchor])) - sum(map(Fraction, low[sid].epochs[anchor])) for sid in high]
+        out[anchor] = sum(z) ** 2 <= sum(d * d for d in z)
+    return out
+
+
+def saturation_lines(reading: str, result: Mapping[str, Any], mark: str = "") -> list[str]:
+    """One line per anchor whose exact saturation flag differs from the registered one."""
+    words = {True: "within one standard error", False: "not within one standard error"}
+    return [f"{mark}H3 saturation in exact arithmetic, {reading.replace('_', ' ')}, {h3.ANCHOR_LABELS[a]}: {words[exact]}; the "
+            f"registered code says {words[not exact]} because it compares rounded numbers. The registered flag stays "
+            "official (decision D-R29)"
+            for a, exact in result["saturation_exact"].items()
+            if exact != result["beside"]["saturation"][a]["cross_model_saturation"]]
 
 
 # --- Sample Consistency and H4 -------------------------------------------------------------------
@@ -227,6 +314,22 @@ def _summary_row(s: sc.SubsetSummary) -> dict[str, Any]:
             "mean_agreement": s.mean_agreement, "auc": d.auc, "ci95": [d.ci_low, d.ci_high] if d.ci_defined else None,
             "undefined_because": d.note or d.ci_note, "fm007": s.fm007_count,
             "calibration": [{"agreement": r.agreement, "n": r.n, "correct": r.correct} for r in s.calibration]}
+
+
+def _arm_reason(arm: sc.H4Arm) -> str:
+    """The arm's reason, with the lower bound's digits that show it is not the 0.5 it rounds onto."""
+    low = arm.discrimination.ci_low
+    if low is None:
+        return arm.reason
+    short, shown = f"{low:.4f}", digits_apart(low, sc.H4_THRESHOLD)
+    return arm.reason.replace(f"CI lower bound {short} ", f"CI lower bound {shown} ").replace(f"CI [{short},", f"CI [{shown},")
+
+
+def _h4_text(v: sc.H4Verdict) -> str:
+    text = sc.format_h4(v)
+    for name, arm in (("synthetic arm", v.synthetic), ("difficulty-bearing arm", v.difficulty_bearing)):
+        text = text.replace(f"{name} {arm.reason}", f"{name} {_arm_reason(arm)}")
+    return text
 
 
 def consistency_block(log: Any, k: int, subsets_of: Callable[[str | None], Sequence[str]],
@@ -243,11 +346,11 @@ def consistency_block(log: Any, k: int, subsets_of: Callable[[str | None], Seque
     syn = v.synthetic.discrimination
     untestable = v.supported and not syn.ci_defined
     return {"subsets": rows, "h4": {
-        "model": v.model, "is_h4_test": v.is_h4_test, "supported": v.supported, "text": sc.format_h4(v),
+        "model": v.model, "is_h4_test": v.is_h4_test, "supported": v.supported, "text": _h4_text(v),
         "scope_issues": list(v.scope_issues), "synthetic_not_testable": not syn.ci_defined,
         "difficulty_bearing_not_testable": not v.difficulty_bearing.discrimination.ci_defined,
         "note": UNTESTABLE_NOTE if untestable else None,
-        "arms": {a.subset: {"informative": a.informative, "reason": a.reason}
+        "arms": {a.subset: {"informative": a.informative, "reason": _arm_reason(a)}
                  for a in (v.synthetic, v.difficulty_bearing)}}}
 
 
@@ -258,7 +361,8 @@ def _num(v: float | None) -> str:
 def consistency_lines(block: Mapping[str, Any], name_of: Callable[[str], str]) -> list[str]:
     lines = ["  Sample Consistency (from the log alone; calibration is reported, not scored):"]
     for subset, r in block["subsets"].items():
-        ci = f"[{r['ci95'][0]:.3f}, {r['ci95'][1]:.3f}]" if r["ci95"] else f"undefined ({r['undefined_because']})"
+        ci = (f"[{digits_apart(r['ci95'][0], sc.H4_THRESHOLD, 3)}, {r['ci95'][1]:.3f}]" if r["ci95"]
+              else f"undefined ({r['undefined_because']})")
         table = ", ".join(f"{c['agreement']:.2f}: {c['correct']}/{c['n']}" for c in r["calibration"])
         lines.append(f"    {name_of(subset)}: modal answer correct {r['modal_correct']}, wrong {r['modal_wrong']}; mean "
                      f"agreement {_num(r['mean_agreement'])}; ROC AUC {_num(r['auc'])}, DeLong 95% {ci}; FM-007 "
@@ -330,12 +434,27 @@ def labeling_line(block: Mapping[str, Any]) -> str:
 
 def _amendment_files(repo: Path, run_id: str, rel: str) -> set[str]:
     """Every amendment manifest of the run in the folder or in any commit HEAD holds, a deleted
-    one included."""
+    one included. Without --full-history git leaves out a side branch whose change a merge dropped."""
     pattern = f"{run_id}-amendment-*"
     folder = Path(rel).parent
-    ever = _git(repo, "log", "--format=", "--name-only", "HEAD", "--", f":(glob){folder.as_posix()}/{pattern}")
+    ever = _git(repo, "log", "--full-history", "--format=", "--name-only", "HEAD", "--",
+                f":(glob){folder.as_posix()}/{pattern}")
+    if ever.returncode != 0:
+        raise FigureError("the history of the amendment manifests cannot be read")
     return ({line for line in ever.stdout.decode("utf-8", "replace").splitlines() if line}
             | {(folder / p.name).as_posix() for p in (repo / folder).glob(pattern)})
+
+
+def _manifest_commits(repo: Path, rel: str) -> list[str]:
+    """The commits that touch the manifest: those of the simplified history, then any other commit
+    of the full one that is no merge. A merge that only takes over one parent's copy is not one."""
+    seen: list[str] = []
+    for more in ((), ("--full-history", "--no-merges")):
+        got = _git(repo, "log", *more, "--format=%H", "HEAD", "--", rel)
+        if got.returncode != 0:
+            raise FigureError("the history of the amendment manifest cannot be read")
+        seen += [c for c in got.stdout.decode("ascii", "replace").split() if c not in seen]
+    return seen
 
 
 def _commit_gaps(repo: Path, commit: str, rel: str, signed: str) -> list[str]:
@@ -388,7 +507,7 @@ def load_amendment(checks: Any, packet_dir: str | Path, second_look_dir: str | P
     except (OSError, ValueError) as e:
         raise FigureError(f"the amendment cannot be read ({type(e).__name__})") from e
     gaps = []
-    commits = _git(repo, "log", "--format=%H", "HEAD", "--", rel).stdout.decode("ascii", "replace").split()
+    commits = _manifest_commits(repo, rel)
     if len(commits) != 1:
         gaps.append(f"{len(commits)} commits touch the amendment manifest, not one")
     second = str(checks.second_info.get("commit") or "")

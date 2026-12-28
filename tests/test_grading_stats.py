@@ -696,6 +696,26 @@ def test_paired_differences_use_samples_graded_for_both_models():
     assert all(x["samples"] == 0 and x["result"] is None for x in none_shared)
 
 
+@pytest.mark.parametrize("breaks, want", [(M2, -0.375), (M1, 0.375)])
+def test_a_format_break_of_one_model_moves_the_sensitivity_difference_only(breaks, want):
+    # every graded answer scores 3; one try of case s1 of one model is a format break, 0 in the sensitivity reading
+    # alone: that model's s1 mean is 9/4 there, so the two case differences are -3/4 and 0, or 3/4 and 0
+    gens, replies = [], {}
+    n = 0
+    for m in (M1, M2):
+        for sid in ("s1", "s2"):
+            for e in range(1, 5):
+                n += 1
+                broken = (m, sid, e) == (breaks, "s1", 1)
+                gens.append(gen(m, sid, e, status="unparsed" if broken else "gradeable", u=None if broken else uid(n)))
+                if not broken:
+                    replies[uid(n)] = P(3, 3)
+    got = {x["reading"]: x for x in gs.paired_differences(gens, replies) if x["subset"] == "all" and x["dim"] == G}
+    assert (got["primary"]["first"], got["primary"]["second"]) == (M2, M1)
+    assert got["primary"]["result"]["mean"] == 0 and got["primary"]["samples"] == 2
+    assert got["sensitivity"]["result"]["mean"] == pytest.approx(want) and got["sensitivity"]["samples"] == 2
+
+
 def test_paired_differences_cover_every_model_pair():
     gens, replies = [], {}
     n = 0

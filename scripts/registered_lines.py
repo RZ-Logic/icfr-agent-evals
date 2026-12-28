@@ -8,12 +8,17 @@ From the logs and the frozen review record (scripts/run_report.py):
   category_block       results by adversarial category, AC-1 to AC-6 (section 8, subgroups)
   epoch_pass_rows      the share of single epochs that pass, beside content-pass^4 (section 8)
   missing_rows         refused and missing outputs, apart from other format breaks (section 8)
-  parameter_warnings   dropped or unsupported parameter warnings in the run log (section 5)
+  parameter_warnings   dropped or unsupported parameter warnings in the run log (section 5), without
+                       the message
+  public_counts        counts by route key without a worker's words
   source_rows          findings by route class and by the settlement table's source column (section 8)
   error_type_changes   whole-narrative error types that changed in the second look
+  review_limits        the two known limits of the review of the evaluation run (DEVIATIONS.md, 2026-12-26)
 Beside the sealed grades (scripts/unseal_report.py):
-  look_block           every grader's acceptance look, the failed one included, and the author's
-                       intra-rater check (section 8), with the grader-step cross-check (D-R23)
+  look_block           every grader's acceptance look, the failed one included (a missing one is
+                       refused), and the author's intra-rater check (section 8), with the
+                       grader-step cross-check (D-R23) and
+                       the grader of record's agreement on altered and unaltered outputs apart
   dimension_rows       the full interval and score distributions of each judge sub-dimension (section 7)
 """
 
@@ -27,6 +32,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from icfr_agent_evals import judge_trust as jt
 from icfr_agent_evals import review_schema as rs
 from icfr_agent_evals import settlement
 from icfr_agent_evals import trials
@@ -46,6 +52,24 @@ NO_COMPOSED_SCORE = ("no composed dimension score is computed: section 6 promise
                      "sub-dimensions are reported on their own beside the anchors (decision D-R23)")
 HOURS_ESTIMATE = ("the estimate was 78 to 259 hours before the pilot (section 5) and 94 to 126 hours after it (decision "
                   "D-G, 2026-11-12)")
+HOURS_LIMIT = ("clock time between the start and the end of each sitting, an upper limit on working time, so it cannot be "
+               "compared with the estimate of 94 to 126 hours (DEVIATIONS.md, 2026-12-26)")
+# expected adds up the four runs' own estimates; pooled, low and high use one rate for all, 6 of 220.
+MISSED_ERRORS = {"expected": 47, "pooled": 45, "low": 17, "high": 97, "units_not_read_again": 1663}
+WEIGHTED_KAPPA = {"runs_below": 2, "runs": 4, "threshold": 0.6}
+REVIEW_LIMITS_TEXT: tuple[str, ...] = (
+    "known limit of the evaluation run's review, missed errors: the second look re-read 220 of the 1,883 units first ruled "
+    "correct and found 6 missed errors, all in two of the four runs; the other 1,663 were not read again. The four runs' own "
+    "estimates add up to about 47 more among them; one rate for all runs, 6 of 220, gives about 45, with a wide range of "
+    "about 17 to 97. The review-settled figures, frozen and amended, probably lean in the models' favour (DEVIATIONS.md, "
+    "2026-12-26 and 2026-12-27)",
+    "known limit of the evaluation run's review, second-look kappa: each registered kappa describes a sample that holds far "
+    "more not-correct units than its run; weighted back to each run's own mix, the 95% lower limits of 2 of the 4 runs, "
+    "Opus 5.5 and Sonnet 5, are below the 0.60 the gate asks of the registered kappa; the four gate results stand "
+    "(DEVIATIONS.md, 2026-12-26)",
+)
+REVIEW_LIMITS_POINTER = ("  read with the two known limits of the review, missed errors and the weighted second-look kappa: "
+                         "they are printed after the second-look line of the Run block")
 AMENDMENT_LIMITS: tuple[str, ...] = (
     "only narratives in the second-look sample were re-checked, so the amended figures are not corrected evenly: "
     "narratives and findings outside it that raise the same points keep their first verdict",
@@ -62,6 +86,11 @@ class LineError(Exception):
     """A line cannot be given; the caller refuses the report."""
 
 
+def review_limits() -> dict[str, Any]:
+    """The two known limits of the evaluation run's review, as fixed numbers and sentences."""
+    return {"missed_errors": dict(MISSED_ERRORS), "weighted_kappa": dict(WEIGHTED_KAPPA), "text": list(REVIEW_LIMITS_TEXT)}
+
+
 # --- Adversarial categories -------------------------------------------------------------------------
 
 def category_of(sample: Any) -> str | None:
@@ -74,6 +103,24 @@ def category_of(sample: Any) -> str | None:
 def categories(samples: Iterable[Any]) -> dict[str, str]:
     found = {str(s.id): category_of(s) for s in samples}
     return {sid: c for sid, c in found.items() if c is not None}
+
+
+def category_gap(adversarial: Iterable[Any]) -> str | None:
+    """Why the adversarial samples of a log do not hold the registered taxonomy, else None: each
+    case has one of the six categories, the same on every try, and each category has four cases
+    (section 4)."""
+    seen: dict[str, set[str | None]] = {}
+    for s in adversarial:
+        seen.setdefault(str(s.id), set()).add(category_of(s))
+    odd = sorted(sid for sid, found in seen.items() if len(found) != 1 or None in found)
+    if odd:
+        return (f"{len(odd)} adversarial case(s) do not hold one category, AC-1 to AC-6, the same on every try (first: "
+                f"{', '.join(odd[:3])})")
+    counts = Counter(c for found in seen.values() for c in found)
+    if any(counts[c] != CATEGORY_CASES for c in CATEGORIES):
+        return (f"each adversarial category holds {CATEGORY_CASES} cases (pre-registration section 4); this log holds "
+                + ", ".join(f"{c} {counts[c]}" for c in CATEGORIES))
+    return None
 
 
 def _only(report: trials.TrialReport, ids: set[str]) -> trials.TrialReport:
@@ -166,7 +213,7 @@ def missing_rows(samples: Iterable[Any], *, format_break_of: Callable[[Any], boo
                  order: Sequence[str]) -> dict[str, dict[str, int]]:
     """Per subset: the format breaks split by output_kind, and the refused or empty outputs that
     are not scored as a format break. The registered rule scores each as one, so that last count
-    is 0 unless something is wrong."""
+    is 0 unless a reply carries a refusal signal and still parses."""
     out: dict[str, Counter] = {}
     for s in samples:
         broken, refused, text = format_break_of(s), refused_of(s), text_of(s)
@@ -183,11 +230,16 @@ def missing_rows(samples: Iterable[Any], *, format_break_of: Callable[[Any], boo
 
 
 def missing_lines(rows: Mapping[str, Mapping[str, int]], name_of: Callable[[str], str]) -> list[str]:
-    lines = ["  refused and missing outputs (each scored as a format break and a failed trial, never dropped):"]
+    lines = ["  refused and missing outputs (a format break is a failed trial and is never dropped; the split names the first "
+             "cause that applies, in the order refused, sample error, empty, other):"]
     for subset, r in rows.items():
         lines.append(f"    {name_of(subset)}: format breaks {r['format_breaks']}, of them refused {r['refused']}, ended in a "
                      f"sample error {r['errored']}, empty {r['empty']}, other output that does not parse {r['other']}; "
                      f"refused or empty but not scored as a format break {r['not_scored_as_format_break']}")
+        if r["not_scored_as_format_break"]:
+            lines.append(f"      {r['not_scored_as_format_break']} output(s) carry a refusal signal or no text and are not "
+                         "scored as a format break: they count in every figure as they were scored; "
+                         "scripts/disclosure_counts.py gives the figures both ways")
     return lines
 
 
@@ -202,7 +254,8 @@ _WARNING_LEVELS = ("warning", "error", "critical")
 
 def parameter_warnings(log: Any) -> dict[str, Any]:
     """The warnings the run log holds, as logger events: those that name a parameter and say it was
-    dropped or not supported, by message, and a count of the others by the module that wrote them."""
+    dropped or not supported, by the parameter words found and the module that wrote them, and a
+    count of the others by module. The message itself is left out: it can hold a local path."""
     named: Counter = Counter()
     others: Counter = Counter()
     for s in getattr(log, "samples", None) or ():
@@ -212,11 +265,12 @@ def parameter_warnings(log: Any) -> dict[str, Any]:
             m = e.message
             if str(m.level).lower() not in _WARNING_LEVELS:
                 continue
-            text = " ".join(str(m.message).split())
-            if _PARAMETER.search(text) and _DROPPED.search(text):
-                named[text[:200]] += 1
+            text, module = " ".join(str(m.message).split()), str(m.name or "unnamed")
+            words = sorted({found.group(0).lower() for found in _PARAMETER.finditer(text)})
+            if words and _DROPPED.search(text):
+                named[f"{', '.join(words)} (module {module})"] += 1
             else:
-                others[str(m.name or "unnamed")] += 1
+                others[module] += 1
     return {"parameter": dict(sorted(named.items())), "other": dict(sorted(others.items()))}
 
 
@@ -226,7 +280,32 @@ def parameter_warning_lines(block: Mapping[str, Any]) -> list[str]:
             "in the log")
     if not block["parameter"]:
         return [head + "none found" + tail]
-    return [head + f"{sum(block['parameter'].values())}" + tail] + [f"    {n} x {text}" for text, n in block["parameter"].items()]
+    return [head + f"{sum(block['parameter'].values())}, by the parameter words in the message" + tail] + [
+        f"    {n} x {words}" for words, n in block["parameter"].items()]
+
+
+# --- Route keys without a worker's words -------------------------------------------------------------------------
+
+PUBLIC_KEY_NOTE = ("a route key can end in words of a worker's answer, which stay private, so the counts by route key join the "
+                   "keys that take the same row of the settlement table (icfr_agent_evals/settlement.py)")
+
+
+def public_key(route_key: str) -> str:
+    """The part of a route key that the settlement table fixes; for a row that is a pattern, the row id."""
+    if route_key == settlement.OFF_CONTRACT_ROUTE_KEY:
+        return route_key
+    row = settlement.rows_for(route_key)[0]
+    if row.match in ("exact", "prefix"):
+        return row.key.rstrip()
+    return f"{row.route_class}: settlement row {row.row_id}"
+
+
+def public_counts(by_key: Mapping[str, int]) -> dict[str, int]:
+    """Counts by route key, added up by public_key."""
+    out: Counter = Counter()
+    for key, n in by_key.items():
+        out[public_key(key)] += n
+    return dict(sorted(out.items()))
 
 
 # --- Findings by source ----------------------------------------------------------------------------------------
@@ -307,7 +386,7 @@ def error_type_line(row: Mapping[str, int] | None) -> str:
     if row is None:
         return "  second look, error types: no narrative of this run was drawn"
     return (f"  second look, error types: of {row['wrong_both_times']} drawn narrative(s) ruled whole-narrative wrong both "
-            f"times, the error type changed on {row['types_changed']} (on {row['anchors_changed']} a different anchor would "
+            f"times, the set of error types changed on {row['types_changed']} (on {row['anchors_changed']} a different anchor would "
             f"go to 0) and only the sentence number on {row['sentence_only_changed']}; {ERROR_TYPE_NOTE}")
 
 
@@ -316,6 +395,8 @@ def error_type_line(row: Mapping[str, int] | None) -> str:
 CALIBRATION_DIR = "docs/evidence/calibration"
 _LOOK_NAME = re.compile(r"acceptance-look-step-(\d+)\.json")
 _INTRA_NAME = re.compile(r"intra-rater-step-(\d+)\.json")
+UNALTERED_SOURCE = "natural"
+SOURCE_GROUPS = {"unaltered": f"unaltered outputs (source {UNALTERED_SOURCE})", "altered": "altered outputs (every other source)"}
 
 
 def _head_names(repo: Path) -> list[str]:
@@ -357,10 +438,26 @@ def _intra(body: Mapping[str, Any]) -> dict[str, Any]:
                            for d, r in body["per_subdimension"].items()}}
 
 
+def agreement_by_source(body: Mapping[str, Any]) -> dict[str, dict[str, dict[str, Any]]]:
+    """Per group of SOURCE_GROUPS and sub-dimension: the grader's acceptance scores (pass 1) against
+    the author's, from the look's own rows: n, exact matches and ICC(A,1) with its 95% interval."""
+    groups = {"unaltered": [r for r in body["rows"] if r["source"] == UNALTERED_SOURCE],
+              "altered": [r for r in body["rows"] if r["source"] != UNALTERED_SOURCE]}
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for name, rows in groups.items():
+        out[name] = {}
+        for d in body["gates"]["validity"]["subdimensions"]:
+            pairs = [(r["grader"]["pass_1"][d], r["author"][d]) for r in rows]
+            out[name][d] = {"n": len(pairs), "exact": sum(a == b for a, b in pairs),
+                            "icc_a1": _estimate(jt.icc_a1(pairs) if len(pairs) >= 2 else {})}
+    return out
+
+
 def look_block(repo: Path, evidence: Mapping[str, Any], committed_gap: Callable[[Path, str], str | None]) -> dict[str, Any]:
     """Every acceptance look and intra-rater check HEAD holds, and the cross-check of the grader of
     record: the grading evidence must name a committed look by SHA-256 whose step, model, prompt and
-    anchors are its own and which passed. Raises LineError otherwise."""
+    anchors are its own and which passed. Every earlier grader step must have its look at HEAD too,
+    because look_lines says that the failed look is included. Raises LineError otherwise."""
     looks, intra, sha = [], [], {}
     for name in sorted(_head_names(repo)):
         look, check = _LOOK_NAME.fullmatch(name), _INTRA_NAME.fullmatch(name)
@@ -390,6 +487,14 @@ def look_block(repo: Path, evidence: Mapping[str, Any], committed_gap: Callable[
         raise LineError(f"the grader of record and its acceptance look differ in: {', '.join(odd)}")
     if body["verdict"]["overall"] != "PASS" or named.get("verdict") != "PASS":
         raise LineError("the acceptance look of the grader of record did not pass")
+    gone = sorted(set(range(1, int(grader["step"]))) - {look["step"] for look in looks})
+    if gone:
+        raise LineError(f"no acceptance look of grader step(s) {', '.join(map(str, gone))} is committed under "
+                        f"{CALIBRATION_DIR}; the report shows every look, the failed one included")
+    try:
+        next(x for x in looks if x["file"] == named["file"])["by_source"] = agreement_by_source(body)
+    except (ValueError, KeyError, TypeError) as e:
+        raise LineError(f"the rows of {named['file']} cannot be read ({type(e).__name__})") from None
     return {"looks": looks, "intra_rater": intra,
             "grader_step": {"step": grader["step"], "model": grader["model"], "look": named["file"], "look_sha256": digest,
                             "worker_header_step": evidence.get("worker_header_grader_step")}}
@@ -424,6 +529,11 @@ def look_lines(block: Mapping[str, Any]) -> list[str]:
                          f"{look['threshold']['icc_a1_lower_limit']}; test-retest alpha {_ci(r['alpha'])}, needed "
                          f"{look['threshold']['alpha']}; grader minus author {_ci(r['grader_minus_author'], 'mean')}; bias audit "
                          f"{'failed' if r['bias_audit_failed'] else 'passed'}; scores {distribution_text(r['distribution'])}")
+        for group, per_dim in (look.get("by_source") or {}).items():
+            lines.append(f"      {SOURCE_GROUPS[group]}, ICC(A,1) with the author: " + "; ".join(
+                f"{d} {_ci(r['icc_a1'])}, same score on {r['exact']} of {r['n']}" for d, r in per_dim.items()))
+    lines.append(f"    found only in {' and '.join(look['file'] for look in block['looks'])}: ICC(C,1) with its interval, the q of "
+                 "alpha, the raw agreement of the passes and the figures per seed type")
     for check in block["intra_rater"]:
         lines.append(f"    the author's {check['label']}, {check['records']} records (never inter-rater):")
         for d, r in check["dimensions"].items():

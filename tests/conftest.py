@@ -27,3 +27,17 @@ PROVIDER_ENV = (
 os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 for _name in PROVIDER_ENV:
     os.environ.pop(_name, None)
+
+import pytest  # noqa: E402 - the environment is cleaned first
+
+
+@pytest.fixture(autouse=True)
+def real_code_check(monkeypatch):
+    """The scripts that print results refuse on uncommitted code (scripts/clean_code.py). A developer's
+    folder often holds some, so every test sees committed code. The real check is returned for the
+    tests of the check itself."""
+    from gradingfactory import load_script
+    module = load_script("clean_code")
+    real = module.gap
+    monkeypatch.setattr(module, "gap", lambda *args, **kwargs: None)
+    return real

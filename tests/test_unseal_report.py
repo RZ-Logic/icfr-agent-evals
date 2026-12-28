@@ -17,8 +17,10 @@ from types import SimpleNamespace
 import gradingfactory as gf
 import pytest
 from test_run_report import (  # noqa: F401 - fixtures used by name
-    LATER, RUN_ID, _package_checks_pass, _small_eval_logs_allowed, base_log, commit_second, git, rf, small,
-    small_items, small_logs, small_scored)
+    LATER, RUN_ID, _package_checks_pass, _small_eval_logs_allowed, base_log, commit_second, git, init_repo, rf,
+    small, small_items, small_logs, small_scored)
+
+from icfr_agent_evals import trials
 
 ur = gf.load_script("unseal_report")
 gc, gs, gj = ur.gc, ur.gs, ur.gj
@@ -92,7 +94,18 @@ def look_body(step: int, model: str, overall: str) -> dict:
             "test_retest": {"alpha": {"threshold": 0.8, "per_subdimension": dims(lambda i: {
                 "alpha": 0.83, "bootstrap": {"ci_lower": 0.73, "ci_upper": 0.93}})}},
             "bias_audit": {"per_subdimension": dims(lambda i: {"failed": i == 1})}},
-        "verdict": {"validity": overall, "test_retest": "PASS", "bias_audit": "PASS", "overall": overall, "next": "n/a"}}
+        "verdict": {"validity": overall, "test_retest": "PASS", "bias_audit": "PASS", "overall": overall, "next": "n/a"},
+        "rows": look_rows()}
+
+
+def look_rows() -> list[dict]:
+    """Eight outputs, three unaltered. First sub-dimension, grader against author: 1, 2, 3 against 2, 2,
+    2 on the unaltered ones, equal on the altered ones. Second sub-dimension: equal on all."""
+    first, second = ur.gp.DIMENSIONS
+    scores = [("natural", 1, 2), ("natural", 2, 2), ("natural", 3, 2), ("seeded_addition", 0, 0), ("seeded_addition", 1, 1),
+              ("seeded_omission", 3, 3), ("seeded_omission", 3, 3), ("seeded_omission", 2, 2)]
+    return [{"source": s, "author": {first: a, second: i % 4}, "grader": {"pass_1": {first: g, second: i % 4}}}
+            for i, (s, g, a) in enumerate(scores)]
 
 
 def intra_body() -> dict:
@@ -149,7 +162,13 @@ def argv(u, *extra) -> list[str]:
     return out + list(extra)
 
 
-def run(u, capsys, *extra):
+def run(u, capsys, *extra, queue=True):
+    """The step on the made-up run. The evaluation split needs a queue record: unless the test brings
+    its own folder or says queue=False, one with every other item ruled is written and committed."""
+    if queue and "--judge-queue-dir" not in extra:
+        if not (u.env.repo / ur.JUDGE_QUEUE_EVIDENCE_DEFAULT).exists():
+            write_record(u, _disposition_rows(_sealed_queue(u), _first_allowed_on_even))
+        extra = ("--judge-queue-dir", str(queue_folder(u)), *extra)
     code = ur.main(argv(u, *extra), resamples=RESAMPLES)
     out = capsys.readouterr()
     return SimpleNamespace(code=code, out=out.out, err=out.err)
@@ -167,8 +186,9 @@ def test_both_freezes_checked_then_the_judge_block_replaces_the_not_available_en
     na = r.out.split("== Not available", 1)[1]
     for item in JUDGE_ITEMS:
         assert f"  {item}: not available" not in na
-    assert "  resolution rate: not available" in na
+    assert "resolution rate: not available" not in na and "  resolution rate: " in r.out
     payload = json.loads(js.read_text(encoding="utf-8"))
+    assert r.out.splitlines()[-1] == f"report JSON sha256 {gc.sha256_file(js)}"
     sealed_agg = json.loads((unsealed.sealed / gc.SEALED_AGGREGATES).read_text(encoding="utf-8"))
     assert payload["judge"]["aggregates"] == sealed_agg
     assert payload["judge"]["queue_volume"] == sealed_agg["queue_counts"]["items"] > 0
@@ -185,7 +205,7 @@ def test_refused_and_the_sealed_folder_untouched_before_the_second_freeze(small,
 
     for name in ("check_sealed_files", "recompute", "committed_evidence"):
         monkeypatch.setattr(ur, name, boom)
-    r = run(SimpleNamespace(env=small, sealed=sealed, logs=small_logs), capsys)
+    r = run(SimpleNamespace(env=small, sealed=sealed, logs=small_logs), capsys, queue=False)
     assert r.code == ur.EXIT_REFUSED and r.out == ""
     assert "both run-report freeze checks must pass" in r.err and "second look" in r.err
 
@@ -300,6 +320,10 @@ def _disposition_rows(items, choose) -> list[dict[str, str]]:
     return rows
 
 
+def queue_folder(u) -> Path:
+    return u.env.packet.parent / f"{gc.RUN_LABEL}{jq.QUEUE_DIR_SUFFIX}"
+
+
 def _first_allowed_on_even(i, item) -> str:
     return item["allowed_dispositions"][0] if i % 2 == 0 else ""
 
@@ -309,7 +333,7 @@ def write_record(u, rows, *, evidence_rows=None, commit=True, **fields) -> Simpl
     (committed unless commit is False). evidence_rows gives the evidence's counts from other
     rows than the ones written, for a mismatch; fields override evidence fields. The run is
     the frozen record's run id, as judge_queue.py record writes it."""
-    folder = u.env.packet.parent / f"{gc.RUN_LABEL}{jq.QUEUE_DIR_SUFFIX}"
+    folder = queue_folder(u)
     folder.mkdir(exist_ok=True)
     data = jq.csv_bytes(rows)
     (folder / jq.RECORD_FILE).write_bytes(data)
@@ -333,64 +357,135 @@ def test_the_default_evidence_path_is_the_judge_queue_default():
     assert ur.JUDGE_QUEUE_EVIDENCE_DEFAULT == jq.EVIDENCE_DEFAULT
 
 
-def test_without_the_flag_the_output_is_unchanged_and_with_it_one_line_is_added(unsealed, capsys, tmp_path):
+def _never_opened(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("the sealed folder was opened, or a figure was computed")
+
+    for name in ("check_sealed_files", "recompute", "committed_evidence"):
+        monkeypatch.setattr(ur, name, boom)
+    for name in ("log_only_block", "record_block"):
+        monkeypatch.setattr(ur.rr, name, boom)
+
+
+def test_nothing_is_opened_before_the_queue_is_recorded(unsealed, capsys, monkeypatch):
+    _never_opened(monkeypatch)
+    r = run(unsealed, capsys, queue=False)
+    assert r.code == ur.EXIT_REFUSED and r.out == "" and "the judge queue is not recorded yet" in r.err
+
+
+def test_nothing_is_opened_while_the_code_is_not_committed(unsealed, capsys, monkeypatch):
+    _never_opened(monkeypatch)
+    monkeypatch.setattr(ur._load("clean_code"), "gap", lambda: "the code is not that of the last commit: scripts/x.py")
+    r = run(unsealed, capsys)
+    assert r.code == ur.EXIT_REFUSED and r.out == "" and "not that of the last commit: scripts/x.py" in r.err
+
+
+def test_a_json_file_that_is_there_is_never_overwritten(unsealed, capsys, tmp_path, monkeypatch):
+    monkeypatch.setattr(ur.rr, "read_log", lambda *a: pytest.fail("a log was read"))
+    js = tmp_path / "report.json"
+    js.write_text("the first report", encoding="utf-8")
+    r = run(unsealed, capsys, "--json", str(js))
+    assert r.code == ur.EXIT_REFUSED and r.out == "" and "is already there and is never overwritten" in r.err
+    assert js.read_text(encoding="utf-8") == "the first report"
+
+
+def test_a_queue_record_committed_twice_is_said_and_not_refused(unsealed, capsys, tmp_path):
+    items, js = _sealed_queue(unsealed), tmp_path / "r.json"
+    write_record(unsealed, _disposition_rows(items, _first_allowed_on_even))
+    once = run(unsealed, capsys)
+    assert once.code == ur.EXIT_OK and "committed more than once" not in once.out
+    write_record(unsealed, _disposition_rows(items, lambda i, item: item["allowed_dispositions"][0]))
+    twice = run(unsealed, capsys, "--json", str(js))
+    assert twice.code == ur.EXIT_OK, twice.err
+    lines = twice.out.splitlines()
+    at = next(i for i, x in enumerate(lines) if x.startswith("  resolution rate: "))
+    assert lines[at + 1].startswith("  the dispositions evidence was committed more than once: 2 commits in HEAD's history")
+    assert json.loads(js.read_text(encoding="utf-8"))["judge"]["resolution_commits"] == 2
+
+
+def test_the_recorded_queue_needs_its_folder_and_prints_one_line_after_the_queue(unsealed, capsys, tmp_path):
     items = _sealed_queue(unsealed)
     rec = write_record(unsealed, _disposition_rows(items, _first_allowed_on_even))
-    plain_json, flag_json = tmp_path / "plain.json", tmp_path / "flag.json"
-    plain = run(unsealed, capsys, "--json", str(plain_json))
+    flag_json = tmp_path / "flag.json"
+    plain = run(unsealed, capsys, "--json", str(tmp_path / "plain.json"), queue=False)
     flagged = run(unsealed, capsys, "--judge-queue-dir", str(rec.folder), "--json", str(flag_json))
-    assert plain.code == flagged.code == ur.EXIT_OK, (plain.err, flagged.err)
+    assert flagged.code == ur.EXIT_OK, flagged.err
 
-    # Without the flag: the resolution rate is still not available and no resolution line is printed.
-    na = plain.out.split("== Not available", 1)[1]
-    assert "  resolution rate: not available" in na
-    assert "\n  resolution rate: " + str(rec.tally["resolution"]["disposed"]) not in plain.out
-    pp = json.loads(plain_json.read_text(encoding="utf-8"))
-    assert pp["judge"]["resolution"] is None and ur.RESOLUTION_KEY in pp["not_available"]
+    # Without the option the report would say that no ruling is recorded, so the step refuses.
+    assert plain.code == ur.EXIT_REFUSED and plain.out == "" and not (tmp_path / "plain.json").exists()
+    assert "the judge queue is recorded" in plain.err and "add --judge-queue-dir" in plain.err
 
-    # With the flag: exactly one line is added after the queue line and the not-available entry goes.
+    # With it one line stands after the queue line and there is no not-available entry.
     want = jq.resolution_block(items, rec.folder, rec.path, unsealed.env.repo)
-    line = ur.resolution_line(want)
     disposed, n = rec.tally["resolution"]["disposed"], len(items)
-    assert line.startswith(f"  resolution rate: {disposed} of {n} ({disposed / n:.4f}); counts per value: ")
+    low, high = trials.clopper_pearson(disposed, n)
+    line = ur.resolution_line({**want, "resolution": {**want["resolution"], "ci95": [low, high]}})
+    assert line.startswith(f"  resolution rate: {disposed} of {n} ({disposed / n:.4f}), 95% [{low:.4f}, {high:.4f}] "
+                           "(Clopper-Pearson over outputs: it treats outputs as independent, and tries of one case are not, so "
+                           "the interval is a little too narrow); counts per value: ")
     assert jq.rate_text(want["resolution"]) in line
     assert f"undisposed {n - disposed} (dispositions evidence {rec.path.name} sha256 {gc.sha256_file(rec.path)}" in line
     for v in jq.ALL_DISPOSITIONS:
         assert f"{v} {rec.tally['counts'][v]}" in line
-    plain_lines, flag_lines = plain.out.splitlines(), flagged.out.splitlines()
+    flag_lines = flagged.out.splitlines()
     at = next(i for i, x in enumerate(flag_lines) if x.startswith("  disagreement queue: "))
-    assert flag_lines[at + 1] == line
-    rebuilt = flag_lines[:at + 1] + flag_lines[at + 2:]
-    na_line = next(x for x in plain_lines if x.startswith("  resolution rate: not available"))
-    assert [x for x in plain_lines if x != na_line] == rebuilt
+    assert flag_lines[at + 1] == line and flag_lines.count(line) == 1
+    assert "resolution rate: not available" not in flagged.out
     assert REVIEWER not in flagged.out and "note, with a comma" not in flagged.out
     for item in items:
         assert item["unit_id"] not in line
 
     fp = json.loads(flag_json.read_text(encoding="utf-8"))
-    assert fp["judge"]["resolution"] == want
+    assert fp["judge"]["resolution"]["resolution"].pop("ci95") == pytest.approx([low, high], abs=1e-9)
+    assert fp["judge"]["resolution"] == want and fp["judge"]["resolution_commits"] == 1
     assert ur.RESOLUTION_KEY not in fp["not_available"]
-    assert fp["judge"]["aggregates"] == pp["judge"]["aggregates"]
-    assert {k: v for k, v in fp.items() if k != "judge" and k != "not_available"} == \
-        {k: v for k, v in pp.items() if k != "judge" and k != "not_available"}
+    sealed_agg = json.loads((unsealed.sealed / gc.SEALED_AGGREGATES).read_text(encoding="utf-8"))
+    assert fp["judge"]["aggregates"] == sealed_agg  # no disposition changes a figure
 
 
-def test_an_evidence_path_can_be_given(unsealed, capsys, tmp_path):
+def test_an_empty_queue_has_no_rate_and_no_interval():
+    res = {"resolution": ur._with_interval({"disposed": 0, "queue_items": 0, "rate": None}, "disposed", "queue_items"),
+           "counts": {}, "undisposed": 0, "evidence_file": "x.json", "evidence_sha256": "0"}
+    assert res["resolution"]["ci95"] is None
+    assert ur.resolution_line(res).startswith("  resolution rate: 0 of 0 (undefined), 95% undefined (")
+
+
+def test_another_evidence_path_is_refused_on_the_evaluation_split_before_the_sealed_folder_is_opened(
+        unsealed, capsys, monkeypatch):
     items = _sealed_queue(unsealed)
     rec = write_record(unsealed, _disposition_rows(items, lambda i, item: item["allowed_dispositions"][-1]))
     other = unsealed.env.repo / "docs" / "evidence" / "grading" / "judge-queue-other.json"
     other.write_bytes(rec.path.read_bytes())
     git(unsealed.env.repo, "add", "docs/evidence/grading/judge-queue-other.json")
     git(unsealed.env.repo, "commit", "-q", "-m", "Other evidence", when=LATER)
-    rec.path.unlink()   # the default is gone, so only the given path can pass
-    r = run(unsealed, capsys, "--judge-queue-dir", str(rec.folder), "--judge-queue-evidence", str(other))
+    with monkeypatch.context() as mp:
+        _never_opened(mp)
+        r = run(unsealed, capsys, "--judge-queue-dir", str(rec.folder), "--judge-queue-evidence", str(other))
+    assert r.code == ur.EXIT_REFUSED and r.out == ""
+    assert ("on the evaluation split --judge-queue-evidence may only name docs/evidence/grading/judge-queue-2026-11-21.json, "
+            "the registered file") in r.err
+    # the registered path itself may be given, in any spelling
+    spelled = rec.path.parent / ".." / "grading" / rec.path.name
+    r = run(unsealed, capsys, "--judge-queue-dir", str(rec.folder), "--judge-queue-evidence", str(spelled))
     assert r.code == ur.EXIT_OK, r.err
-    assert f"  resolution rate: {len(items)} of {len(items)} (1.0000); " in r.out
-    assert f"dispositions evidence {other.name} sha256 " in r.out
+    assert f"  resolution rate: {len(items)} of {len(items)} (1.0000), 95% [" in r.out
+
+
+def test_another_split_takes_any_evidence_path(unsealed, capsys, tmp_path, monkeypatch):
+    calls = []
+
+    def build_report(workers, template, *, judge, **kw):  # as on another split, before_figures is not called
+        judge(None, workers)
+        return "text", {"withheld": False}
+    monkeypatch.setattr(ur.rr, "build_report", build_report)
+    monkeypatch.setattr(ur, "judge_block", lambda *a, **kw: calls.append(kw["judge_queue_evidence"]))
+    other = str(tmp_path / "other.json")
+    r = run(unsealed, capsys, "--judge-queue-dir", str(tmp_path), "--judge-queue-evidence", other)
+    assert r.code == ur.EXIT_OK and calls == [other]
 
 
 def test_an_evidence_path_without_a_queue_folder_is_refused(unsealed, capsys, tmp_path):
-    r = run(unsealed, capsys, "--judge-queue-evidence", str(tmp_path / "judge-queue.json"))
+    r = run(unsealed, capsys, "--judge-queue-evidence", str(tmp_path / "judge-queue.json"), queue=False)
     assert r.code == ur.EXIT_REFUSED and r.out == ""
     assert "--judge-queue-evidence needs --judge-queue-dir" in r.err
 
@@ -439,12 +534,12 @@ def _counts_differ(u, items):
 
 def _another_queue_build(u, items):
     write_record(u, _disposition_rows(items, _first_allowed_on_even), queue_json_sha256="0" * 64)
-    return "the dispositions evidence was made from another queue"
+    return "it was made from another queue"
 
 
 def _another_run(u, items):
     write_record(u, _disposition_rows(items, _first_allowed_on_even), run="OTHER-RUN")
-    return "the dispositions evidence names another run than the frozen record"
+    return "it names another run than the frozen record"
 
 
 def _another_kind(u, items):
@@ -463,8 +558,7 @@ def test_a_bad_dispositions_record_refuses_the_whole_step(unsealed, capsys, brea
     items = _sealed_queue(unsealed)
     assert items, "the synthetic run must queue items"
     message = breaks(unsealed, items)
-    folder = unsealed.env.packet.parent / f"{gc.RUN_LABEL}{jq.QUEUE_DIR_SUFFIX}"
-    r = run(unsealed, capsys, "--judge-queue-dir", str(folder))
+    r = run(unsealed, capsys, "--judge-queue-dir", str(queue_folder(unsealed)))
     assert r.code == ur.EXIT_REFUSED and r.out == ""
     assert r.err.startswith("REFUSED: ") and message in r.err
     for item in items:
@@ -476,3 +570,17 @@ def test_a_missing_dispositions_evidence_is_refused(unsealed, capsys, tmp_path):
     r = run(unsealed, capsys, "--judge-queue-dir", str(tmp_path / "no-queue"))
     assert r.code == ur.EXIT_REFUSED and r.out == ""
     assert "the dispositions evidence file" in r.err and "is missing" in r.err
+
+
+def test_a_commit_on_another_branch_is_no_second_record(tmp_path):
+    repo = tmp_path / "repo"
+    init_repo(repo)
+    evidence = repo / "e.json"
+    for content, branch in ((b"1", None), (b"2", "side")):
+        if branch:
+            git(repo, "checkout", "-q", "-b", branch)
+        evidence.write_bytes(content)
+        git(repo, "add", "e.json")
+        git(repo, "commit", "-q", "-m", "evidence")
+    git(repo, "checkout", "-q", "-")
+    assert ur.evidence_commits(repo, evidence) == 1

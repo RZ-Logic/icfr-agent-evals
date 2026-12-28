@@ -17,13 +17,17 @@ hashes to the plan's recorded messages hash, so the author sees exactly what bot
 saw. It writes queue-blank.csv, queue-page.html and queue-meta.json into the queue folder.
 The page and the sheet show the unit id, the tags, the judge messages, both judges' replies
 and the allowed dispositions; never the worker model, its log, its sample id or its epoch.
-`build` refuses if any worker model id appears in the page or the sheet. It prints the
+`build` refuses if any worker model id appears in the page or the sheet, in any letter case. It prints the
 folder and the item count only.
 
 `validate` checks a filled sheet against the blank one and prints the counts per
 disposition and the resolution rate. `record` runs the same checks, writes
 dispositions.csv into the queue folder and the public evidence file, which holds counts
-only. Before writing, it checks that --repo is a git work tree holding the evidence path.
+only. A partly filled sheet is recorded (decision D-R25); a sheet with no disposition at all
+is refused unless the queue is empty, because it is most likely the blank one. Before
+writing, it checks that --repo is a git work tree holding the evidence path, that the queue
+folder is of the sealed queue the committed grading evidence names, and that the run has no
+dispositions evidence yet, at the default path or at the one given.
 It runs no git command that changes anything: the author commits the evidence file.
 resolution_block is the check scripts/unseal_report.py runs on a recorded queue before it
 reports the resolution rate.
@@ -32,7 +36,9 @@ Grader scores are of record. No disposition changes a grade, a mean, the reliabi
 or a breaker rate. No function here reads a grade.
 
 Files are never overwritten. A refusal writes nothing: every check runs before the first
-write, and if a write still fails, the files and folders that call made are removed.
+write, and if a write still fails, the files and folders that call made are removed. A run
+that was killed between two writes cannot do that; the next refusal then says what it left
+and what may be removed.
 
 Exit codes: 0 done; 3 refused, bad arguments included (every gap found is listed).
 """
@@ -332,7 +338,8 @@ _JS = r"""
 "use strict";
 var D = JSON.parse(document.getElementById("data").textContent);
 var U = D.ui, STORE = D.storage_key;
-var state = {answers:{}, reviewer:"", date:""};
+// date is what was typed in the date box on this visit, null when nothing was; it is never kept
+var state = {answers:{}, reviewer:"", date:null};
 var nodes = {}, controls = {};
 var byId = {};
 var storageWorks = true, lastStatus = "";
@@ -342,7 +349,7 @@ function load(){
     var raw = window.localStorage.getItem(STORE);
     if (raw) {
       var s = JSON.parse(raw);
-      if (s && typeof s === "object") { state.answers = s.answers || {}; state.reviewer = s.reviewer || ""; state.date = s.date || ""; }
+      if (s && typeof s === "object") { state.answers = s.answers || {}; state.reviewer = s.reviewer || ""; }
     }
   } catch (e) { storageWorks = false; }
 }
@@ -351,7 +358,7 @@ function status(text){
   document.getElementById("status").textContent = storageWorks ? lastStatus : (U.storage_off + (lastStatus ? " " + lastStatus : ""));
 }
 function save(){
-  try { window.localStorage.setItem(STORE, JSON.stringify(state)); }
+  try { window.localStorage.setItem(STORE, JSON.stringify({answers:state.answers, reviewer:state.reviewer})); }
   catch (e) { storageWorks = false; status(lastStatus); }
 }
 function el(tag, cls, text){ var n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
@@ -423,7 +430,7 @@ function card(it){
       // a radio that keeps focus turns arrow keys into a silent change of value; let them scroll instead
       r.blur();
       if (old && old !== v) status(fmt(U.changed, {id:uid, old:old, v:v}));
-      else if (!validDate(state.date)) status(fmt(U.bad_date, {d:x.on}));
+      else if (state.date !== null && !validDate(state.date)) status(fmt(U.bad_date, {d:x.on}));
     });
     radios.push(r);
     lab.appendChild(r); lab.appendChild(document.createTextNode(" " + v)); choices.appendChild(lab);
@@ -459,7 +466,7 @@ function build(){
   nodes = {}; controls = {};
   D.items.forEach(function(it){ var b = card(it); nodes[it.unit_id] = b; list.appendChild(b); mark(it.unit_id); });
   document.getElementById("reviewer").value = state.reviewer;
-  document.getElementById("date").value = state.date || today();
+  document.getElementById("date").value = state.date === null ? today() : state.date;
   progress();
   if (!D.items.length) status(U.empty);
   else if (!storageWorks) status(lastStatus);
@@ -576,12 +583,13 @@ load(); build();
 def _intro(run_id: str, n: int) -> list[str]:
     return [
         f"The judge queue of run {run_id}: {n} item(s), in unit-id order. Each item is shown by its unit id only, "
-        "with no worker model, log, sample id or epoch. Unit ids were assigned in a seeded shuffle, so they reveal "
-        "nothing about the worker.",
+        "with no worker model, log, sample id or epoch. Unit ids were assigned in a seeded shuffle.",
         "For each item, read the judge messages and both judges' replies, then pick one of the dispositions the "
         "item allows. A note is optional. Grader scores are of record. " + NO_FIGURE_CHANGES,
         "Answers are kept in this browser. Save dispositions downloads the sheet; give that file to "
         "scripts/judge_queue.py validate and then record. Load dispositions file reads a saved sheet back.",
+        "The date box starts at today's date on every visit. A date typed there holds until the page is closed, and "
+        "dispositions already given keep their own date.",
     ]
 
 
@@ -656,17 +664,31 @@ def model_word_items(items: Sequence[Mapping[str, Any]], messages: Mapping[str, 
     return n
 
 
+def unfinished_build(folder: pathlib.Path) -> str | None:
+    """What to say of a queue folder a killed build left, else None. queue-meta.json is written
+    last, so a folder that holds the sheet or the page without it was never finished. A folder
+    that holds a record is not spoken for here."""
+    folder = pathlib.Path(folder)
+    left = [name for name in (BLANK_FILE, PAGE_FILE) if (folder / name).exists()]
+    if not left or (folder / META_FILE).exists() or (folder / RECORD_FILE).exists():
+        return None
+    return (f"the judge queue folder holds {' and '.join(left)} but no {META_FILE}, which build writes last: that build "
+            f"was cut off and nothing was recorded from it. This folder may be deleted (only the queue files, if it "
+            f"holds anything else); then run build again")
+
+
 def write_queue(folder: pathlib.Path, *, run_id: str, items: Sequence[Mapping[str, Any]],
                 messages: Mapping[str, Sequence[Mapping[str, str]]], queue_sha: str, evidence_file: str,
                 evidence_sha: str, worker_logs: Sequence[Mapping[str, Any]], built_on: str) -> dict[str, Any]:
     """Write queue-blank.csv, queue-page.html and queue-meta.json into folder, after every
     check: none of the four queue files exists, items are in unit-id order and no worker
-    model id appears in the page or the sheet. Returns the meta body."""
+    model id appears in the page or the sheet, in any letter case. Returns the meta body."""
     folder = pathlib.Path(folder)
     gaps: list[str] = []
     present = [name for name in QUEUE_FILES if (folder / name).exists()]
     if present:
-        gaps.append(f"the judge queue folder already holds {', '.join(present)}; queue files are never overwritten")
+        gaps.append(unfinished_build(folder) or f"the judge queue folder already holds {', '.join(present)}; "
+                    f"queue files are never overwritten")
     uids = [str(it["unit_id"]) for it in items]
     if uids != sorted(uids) or len(set(uids)) != len(uids):
         gaps.append("the queue items are not in unit-id order or repeat a unit id")
@@ -677,7 +699,8 @@ def write_queue(folder: pathlib.Path, *, run_id: str, items: Sequence[Mapping[st
         raise Refused(gaps)
     blank = csv_bytes(blank_rows(items))
     page = render_page(page_data(run_id, queue_sha, items, messages)).encode("utf-8")
-    leaks = [s for s in _model_strings(worker_logs) if s.encode("utf-8") in page or s.encode("utf-8") in blank]
+    shown = (page + b"\n" + blank).lower()        # a model id counts in any letter case
+    leaks = [s for s in _model_strings(worker_logs) if s.lower().encode("utf-8") in shown]
     if leaks:
         raise Refused(f"{len(leaks)} worker model id string(s) appear in the page or the sheet (a judge message or "
                       f"reply quotes one), so the queue cannot be shown blind; nothing is written")
@@ -829,7 +852,7 @@ def check_filled(queue_dir: Any, filled: Any) -> dict[str, Any]:
     folder = pathlib.Path(queue_dir)
     meta_path = folder / META_FILE
     if not meta_path.is_file():
-        raise Refused(f"{META_FILE} is missing from the judge queue folder; run build first")
+        raise Refused(unfinished_build(folder) or f"{META_FILE} is missing from the judge queue folder; run build first")
     meta = _read_json(meta_path, "queue meta file")
     gaps: list[str] = []
     files = meta.get("files") or {}
@@ -965,6 +988,23 @@ def evidence_target_gaps(repo: pathlib.Path, evidence_path: pathlib.Path) -> lis
     return gaps
 
 
+def other_queue_gaps(repo: pathlib.Path, body: Mapping[str, Any], run: str | None = None) -> list[str]:
+    """Why body, a queue-meta.json or a dispositions evidence, is not of the sealed queue the committed
+    grading evidence names. With run, the frozen record's run id, body must name that run too."""
+    try:
+        evidence, _ = uns.committed_evidence(pathlib.Path(repo), pathlib.Path(repo) / uns.EVIDENCE_DEFAULT)
+    except uns.Refused as e:
+        return [f"the grading evidence that names the sealed queue: {e}"]
+    want = ((evidence.get("sealed") or {}).get("files") or {}).get(gc.SEALED_QUEUE)
+    gaps = []
+    if not want or body.get("queue_json_sha256") != want:
+        gaps.append("it was made from another queue: its queue_json_sha256 is not the SHA-256 of the sealed queue.json "
+                    "the committed grading evidence records")
+    if run is not None and body.get("run") != run:
+        gaps.append("it names another run than the frozen record")
+    return gaps
+
+
 def cmd_record(args: argparse.Namespace) -> int:
     folder = pathlib.Path(args.queue_dir)
     repo = pathlib.Path(args.repo) if args.repo else REPO
@@ -975,11 +1015,26 @@ def cmd_record(args: argparse.Namespace) -> int:
         result = check_filled(folder, args.filled)
     except Refused as e:
         gaps += e.gaps
-    if (folder / RECORD_FILE).exists():
+    if result is not None and result["resolution"]["queue_items"] and not result["resolution"]["disposed"]:
+        gaps.append(f"the filled sheet holds no disposition for any of the {result['resolution']['queue_items']} queue "
+                    f"item(s), so it is most likely the blank sheet; give the sheet saved from the page. A partly "
+                    f"filled sheet is allowed (decision D-R25). Nothing was written")
+    if (folder / RECORD_FILE).exists() and not evidence_path.exists():
+        gaps.append(f"{RECORD_FILE} already exists in the judge queue folder and the evidence file "
+                    f"{evidence_path.name} does not: the record step was cut off between its two writes, unless the "
+                    f"evidence file was written to another path or moved. {RECORD_FILE} is never overwritten. If no "
+                    f"evidence file was ever written or committed, remove {RECORD_FILE} by hand, add a row to "
+                    f"DEVIATIONS.md (decision D-R25) and run record again")
+    elif (folder / RECORD_FILE).exists():
         gaps.append(f"{RECORD_FILE} already exists in the judge queue folder; it is never overwritten")
     if evidence_path.exists():
         gaps.append(f"the evidence file {evidence_path.name} already exists; it is never overwritten")
-    gaps += evidence_target_gaps(repo, evidence_path)
+    elif (repo / EVIDENCE_DEFAULT).exists():
+        gaps.append(f"this run has a dispositions evidence file already, {EVIDENCE_DEFAULT.name}; one run has one record")
+    target_gaps = evidence_target_gaps(repo, evidence_path)
+    gaps += target_gaps
+    if result is not None and not target_gaps:
+        gaps += [f"{META_FILE} in the judge queue folder: {g}" for g in other_queue_gaps(repo, result["meta"])]
     if gaps or result is None:
         raise Refused(gaps)
     recorded_on = _today().isoformat()

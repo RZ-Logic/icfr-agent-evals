@@ -16,10 +16,11 @@ Each accountant is reported alone beside the grader of record: mean, exact agree
 within one point, the mean difference with its paired 95% t interval and ICC(A,1) with its 95%
 interval, which is left undefined when its interval is. The calibrator graded a sample, so it is compared only on the outputs it also graded.
 With two accountants, one is compared with the other. An accountant whose page was built and
-whose grades are not there is named as such. A sub-dimension the reliability gate excluded is
-marked: no claim uses it (decision D-R23). At n = 15 every figure is a reference point: none is
-gated, and no threshold is set or moved. The case table does not print the evaluated model, but
-the draw is public, so a reader can work out which model stands behind a case.
+whose grades file is not in the folder is listed with "no grades file"; why it is missing is not
+known here. A sub-dimension that the reliability gate or the circuit breaker excluded is marked
+with the reasons: no claim uses it (decision D-R23). At n = 15 every figure is a reference point:
+none is gated, and no threshold is set or moved. The case table does not print the evaluated
+model, but the draw is public, so a reader can work out which model stands behind a case.
 """
 
 from __future__ import annotations
@@ -136,11 +137,12 @@ def _against(first: Mapping[int, Mapping[str, int] | None], second: Mapping[int,
 def comparison_block(folder: Path, repo: Path, connections: Mapping[str, str], *, ci: Any,
                      committed_gap: Callable[[Path, str], str | None], units: Mapping[str, Mapping[str, Any]],
                      grader_replies: Mapping[str, Mapping[str, Any]], calibrator_replies: Mapping[str, Mapping[str, Any]],
-                     expected: Callable[[str, bytes], Sequence[Mapping[str, Any]]], excluded: Sequence[str] = (),
-                     selection_rel: str = SELECTION) -> dict[str, Any]:
+                     expected: Callable[[str, bytes], Sequence[Mapping[str, Any]]],
+                     excluded: Mapping[str, Sequence[str]] | None = None, selection_rel: str = SELECTION) -> dict[str, Any]:
     """The block the unseal step prints. expected(letter, the selection file's bytes) gives the
-    records the draw and the worker logs give that accountant. excluded names the
-    sub-dimensions the reliability gate excluded."""
+    records the draw and the worker logs give that accountant. excluded gives the reasons for each
+    sub-dimension that no claim may use: the reliability gate, the circuit breaker or both."""
+    out = {d: list((excluded or {})[d]) for d in gp.DIMENSIONS if d in (excluded or {})}
     gap = committed_gap(repo, selection_rel)
     if gap:
         raise CompareError(f"the selection file: {gap}")
@@ -173,7 +175,7 @@ def comparison_block(folder: Path, repo: Path, connections: Mapping[str, str], *
     return {
         "note": NOTE, "n": N, "selection": selection_rel, "selection_sha256": hashlib.sha256(data).hexdigest(),
         "grades_sha256": {x: hashlib.sha256((folder / f"grades-{x}.csv").read_bytes()).hexdigest() for x in letters},
-        "not_returned": not_returned(folder, letters), "excluded": [d for d in gp.DIMENSIONS if d in excluded],
+        "not_returned": not_returned(folder, letters), "excluded": list(out), "excluded_reasons": out,
         "accountants": {x: {"connection": str(connections[x]).strip(), "against_grader": _against(grades[x], grader),
                             "against_calibrator": _against(grades[x], calibrator)} for x in letters},
         "between_accountants": {f"{a} and {b}": _against(grades[a], grades[b])
@@ -200,9 +202,10 @@ def _stat_text(s: Mapping[str, Any], first: str, second: str) -> str:
 def comparison_lines(block: Mapping[str, Any]) -> list[str]:
     lines = [f"== External CPA/CA baseline, {len(block['accountants'])} accountant(s): {block['note']}"]
     for x in block["not_returned"]:
-        lines.append(f"  accountant {x}: a page was built, and no grades are in the folder")
+        lines.append(f"  accountant {x}: a page was built; no grades file")
     for d in block["excluded"]:
-        lines.append(f"  {d}: the reliability gate excluded it, so no claim uses it (decision D-R23)")
+        lines.append(f"  {d}: the reliability gate or the circuit breaker excluded it ({', '.join(block['excluded_reasons'][d])}), "
+                     "so no claim uses it (decision D-R23)")
     for x, a in block["accountants"].items():
         lines.append(f"  accountant {x}; connection to the author: {a['connection']}")
         for d in gp.DIMENSIONS:

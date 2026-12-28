@@ -4,14 +4,19 @@ Usage:
   python scripts/unseal_report.py --sealed-dir GRADING_ROOT/_sealed [--grading-evidence PATH]
          --worker LABEL=PATH [--worker LABEL=PATH ...] --template PATH
          --packet-dir D --second-look-dir D2 [--blind-check-dir D3] [every other scripts/run_report.py option]
-         [--judge-queue-dir runs/reviews/<run-id>-judge-queue [--judge-queue-evidence PATH]]
-         [--cpa-dir DIR --cpa-connection A=TEXT [--cpa-connection B=TEXT]]
+         --judge-queue-dir runs/reviews/<run-id>-judge-queue [--judge-queue-evidence PATH]
+         [--cpa-dir DIR --cpa-connection A=TEXT [--cpa-connection B=TEXT] [--first-report PATH]]
 
 The sealed results of the grading job are opened here and nowhere else. The step refuses
 unless, in this order:
   1. both run-report freeze checks pass (scripts/run_report.py, the first record and the
      second-look freeze), run through run_report.build_report with every argument it takes;
-     until then the sealed folder is not touched;
+     until then the sealed folder is not touched. On the evaluation split three more things are
+     asked right after them, before any figure is computed (run_report.refuse_before_figures):
+     the running code is committed, the author's rulings on the judge queue are committed for
+     this run (decision D-R29), and --judge-queue-dir is given, so the report never says that
+     no ruling is recorded when one is. There --judge-queue-evidence may name the registered
+     file only, and --cpa-dir needs --first-report;
   2. the grading evidence file is committed: tracked at HEAD in --repo with no change
      against HEAD (default docs/evidence/grading/grading-2026-11-21.json in --repo);
   3. the evidence names exactly the frozen manifest's worker logs, each by file name,
@@ -32,17 +37,20 @@ it fills: the reliability gate per sub-dimension (ICC(A,1) on complete pairs wit
 limit, kept or excluded), the worst-case figure and break-even counts, the bootstrap limit,
 the circuit breaker, the claims (a sub-dimension excluded from them is marked wherever a figure of
 it is printed), the disagreement rate (the breaker's combined disagreement
-and low-confidence rates, pre-registration section 7), the queue volume by tag, and the LLM
-means and paired differences per worker. The resolution rate stays not available until
-queue dispositions are recorded; no disposition changes any figure here.
+and low-confidence rates, pre-registration section 7) with a Clopper-Pearson interval over
+outputs, the queue volume by tag, and the LLM means, each reading with its own sample counts,
+and paired differences per worker. No queue disposition changes any figure here.
 
 The block also prints every acceptance look HEAD holds, the failed one included, and the
-author's intra-rater check (docs/evidence/calibration/). The step refuses unless the grading
+author's intra-rater check (docs/evidence/calibration/). Under the look of the grader of record it
+prints the agreement on altered and unaltered outputs apart. The step refuses unless the grading
 evidence names the committed look of the grader of record by SHA-256 and agrees with it on
 step, model, prompt and anchors, and that look passed (scripts/registered_lines.py).
 
-With --judge-queue-dir, the step also reports the recorded queue dispositions (written by
-scripts/judge_queue.py record) as counts per value and the resolution rate. It refuses unless
+With --judge-queue-dir, which the evaluation split needs, the step also reports the recorded
+queue dispositions (written by scripts/judge_queue.py record) as counts per value and the
+resolution rate with its interval, and says so when more than one commit touches their evidence
+file. It refuses unless
 the dispositions evidence file is committed (default
 docs/evidence/grading/judge-queue-2026-11-21.json in --repo), dispositions.csv in that folder
 hashes to it, the evidence names this run and the sealed queue.json, and its unit ids and
@@ -53,6 +61,15 @@ accountant's grades on the 15 drawn cases beside the graders', with the connecti
 author given in --cpa-connection. Its checks are listed in scripts/cpa_compare.py; one that
 fails refuses the whole step. The 15 cases set no threshold.
 
+The step runs once before the accountants' grades are in and once after. --first-report names
+the JSON of the first report. Its SHA-256 must stand in the run record
+(docs/evidence/run-2026-11-21.md) as committed at HEAD, and the new report must equal it
+everywhere but in the accountant part and the settlement commit; the step names the parts that
+differ and refuses otherwise. On the evaluation split the accountants' grades are refused without
+the option, before the sealed folder is opened; on another split the report says that no earlier
+one was given. --json never writes over a file, and the last line printed is the SHA-256 of the
+JSON written (scripts/run_report.py).
+
 Exit codes: 0 report printed, 3 refused, bad arguments included (nothing from the sealed folder
 is printed).
 """
@@ -60,6 +77,7 @@ is printed).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import pathlib
@@ -92,6 +110,7 @@ gs = gj.gs
 EXIT_OK, EXIT_REFUSED = 0, 3
 EVIDENCE_DEFAULT = pathlib.Path("docs") / "evidence" / "grading" / gc.EVIDENCE_FILE
 JUDGE_QUEUE_EVIDENCE_DEFAULT = pathlib.Path("docs") / "evidence" / "grading" / "judge-queue-2026-11-21.json"
+RUN_RECORD = "docs/evidence/run-2026-11-21.md"
 RESOLUTION_KEY = "resolution rate"
 SEALED_NAMES: tuple[str, ...] = (*gc.PLAN_FILES, *gc.RESULT_FILES)
 RESOLUTION_NOT_AVAILABLE = {
@@ -262,9 +281,57 @@ def accountant_block(cpa_dir: Any, connections: Mapping[str, str], got: Mapping[
                                    committed_gap=rr.load_report_figures().committed_gap, units=got["plan"]["units"],
                                    grader_replies=got["replies"]["grader"],
                                    calibrator_replies=got["replies"]["calibrator"], expected=expected,
-                                   excluded=[x["subdimension"] for x in got["aggregates"]["gate"]["excluded"]])
+                                   excluded={d: got["aggregates"]["claims"][d]["reasons"] for d in gp.DIMENSIONS
+                                             if not got["aggregates"]["claims"][d]["kept"]})
     except (cc.CompareError, OSError) as e:
         raise Refused(f"accountant baseline: {e}") from e
+
+
+# --- The report printed before the accountants' grades -----------------------------------------
+
+def read_first_report(path: Any, repo: pathlib.Path) -> tuple[dict[str, Any], str]:
+    """The first report's JSON and its SHA-256, refused unless that hash stands in the run record
+    at HEAD and the report holds no accountant's grades."""
+    try:
+        data = pathlib.Path(path).read_bytes()
+    except OSError as e:
+        raise Refused(f"the first report cannot be read: {type(e).__name__}") from None
+    sha = hashlib.sha256(data).hexdigest()
+    record = _git(repo, "show", f"HEAD:{RUN_RECORD}")
+    if record.returncode != 0 or sha.encode("ascii") not in record.stdout.lower():  # Windows prints hashes in capitals
+        raise Refused(f"the first report's SHA-256 {sha} does not stand in {RUN_RECORD} as committed at HEAD")
+    try:
+        body = json.loads(data.decode("utf-8"))
+    except ValueError as e:
+        raise Refused(f"the first report cannot be read: {type(e).__name__}") from None
+    if not isinstance(body, dict) or not all(isinstance(body.get(k), dict) for k in ("judge", "freezes", "not_available")):
+        raise Refused("the first report is not a report of this step")
+    if "accountants" in body["judge"]:
+        raise Refused("the first report already holds accountants' grades; give the one printed before they were in")
+    return body, sha
+
+
+def without_accountants(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """A report as its JSON gives it, less what a later report with the accountants may change: their
+    block, its text lines, their entry under not available, and the settlement commit (HEAD has
+    moved on, if only by the commit that records the first report's hash)."""
+    body = json.loads(rr._json_safe(payload))
+    body["freezes"].pop("settlement_commit", None)
+    body["not_available"].pop(rr.CPA_ITEM, None)
+    if body["judge"].pop("accountants", None) is not None:
+        added = _load("cpa_compare").comparison_lines(payload["judge"]["accountants"])
+        body["judge"]["text"] = body["judge"]["text"][:-len(added)]
+    return body
+
+
+def check_same_as_first(payload: Mapping[str, Any], first: Mapping[str, Any]) -> None:
+    """Refused, with the names of the top-level parts that differ and never a value, unless the new
+    report equals the first one outside the accountant part."""
+    new, old = without_accountants(payload), without_accountants(first)
+    parts = [k for k in sorted({*new, *old})
+             if k not in new or k not in old or rr._json_safe(new[k]) != rr._json_safe(old[k])]
+    if parts:
+        raise Refused(f"the report differs from the first one outside the accountant part, in: {', '.join(parts)}")
 
 
 # --- The judge block --------------------------------------------------------------------------
@@ -277,6 +344,20 @@ def _rate_text(rate: Mapping[str, Any]) -> str:
 
 def _num(x: Any) -> str:
     return "n/a" if x is None else f"{x:.4f}"
+
+
+OUTPUTS_NOTE = ("Clopper-Pearson over outputs: it treats outputs as independent, and tries of one case are not, so the "
+                "interval is a little too narrow")
+
+
+def _with_interval(row: Mapping[str, Any], count: str, total: str) -> dict[str, Any]:
+    """A copy of a rate row with ci95, null when the rate is a rate of nothing."""
+    return {**row, "ci95": rr.load_report_figures().clopper_pearson(row[count], row[total])}
+
+
+def _interval(row: Mapping[str, Any]) -> str:
+    ci = row["ci95"]
+    return "undefined" if ci is None else f"[{ci[0]:.4f}, {ci[1]:.4f}]"
 
 
 def _names(worker_logs: Sequence[Mapping[str, Any]], workers: Sequence[Any]) -> dict[str, str]:
@@ -299,9 +380,19 @@ def resolution_line(res: Mapping[str, Any]) -> str:
     rate = (f"{r['disposed']} of 0 (undefined)" if r["rate"] is None
             else f"{r['disposed']} of {r['queue_items']} ({r['rate']:.4f})")
     counts = ", ".join(f"{v} {n}" for v, n in res["counts"].items())
-    return (f"  resolution rate: {rate}; counts per value: {counts}, undisposed {res['undisposed']} "
-            f"(dispositions evidence {res['evidence_file']} sha256 {res['evidence_sha256']}; "
+    return (f"  resolution rate: {rate}, 95% {_interval(r)} ({OUTPUTS_NOTE}); counts per value: {counts}, undisposed "
+            f"{res['undisposed']} (dispositions evidence {res['evidence_file']} sha256 {res['evidence_sha256']}; "
             f"no disposition changes any figure)")
+
+
+def evidence_commits(repo: pathlib.Path, evidence: pathlib.Path) -> int:
+    """How many commits in HEAD's history touch the dispositions evidence file. One that
+    judge_queue.committed_evidence accepted, so it sits in the repository."""
+    rel = evidence.resolve().relative_to(repo.resolve()).as_posix()
+    got = _git(repo, "log", "--full-history", "--format=%H", "HEAD", "--", rel)
+    if got.returncode != 0:
+        raise Refused("git cannot list the commits of the dispositions evidence file")
+    return len(got.stdout.split())
 
 
 READINGS = {"primary": "primary", "sensitivity": "sensitivity", "primary_defect_dropped": "primary without defect epochs",
@@ -327,8 +418,10 @@ def judge_lines(block: Mapping[str, Any]) -> list[str]:
         interval = block["dimensions"][d]
         state = "kept" if kept else f"excluded ({reason})"
         diff = _mean_difference(gate["complete"], d)
+        low = (view or {}).get("ci_lower")
+        limit = _num(low) if low is None else rr.load_report_figures().digits_apart(low, float(gate["threshold"]))
         lines.append(f"    {d}: {state}; ICC(A,1) {_num((view or {}).get('estimate'))}, lower limit "
-                     f"{_num((view or {}).get('ci_lower'))}, upper limit {_num(interval['icc_a1']['ci_upper'])} (two-sided "
+                     f"{limit}, upper limit {_num(interval['icc_a1']['ci_upper'])} (two-sided "
                      f"95%); grader minus calibrator {_num(diff.get('mean'))} "
                      f"[{_num(diff.get('ci_lower'))}, {_num(diff.get('ci_upper'))}] (paired 95% t interval, "
                      f"reported, not gated); case-cluster bootstrap lower limit "
@@ -346,25 +439,31 @@ def judge_lines(block: Mapping[str, Any]) -> list[str]:
         for d in gp.DIMENSIONS) + f"; anchors stand alone: {'yes' if claims['anchors_stand_alone'] else 'no'}")
     dis = block["disagreement"]
     lines.append(f"  disagreement rate (combined disagreement and low-confidence rate, section 7): pairs "
-                 f"{_rate_text(dis['pair_rate'])}, generations {_rate_text(dis['generation_rate'])}")
+                 f"{_rate_text(dis['pair_rate'])}, 95% {_interval(dis['pair_rate'])}, generations "
+                 f"{_rate_text(dis['generation_rate'])}, 95% {_interval(dis['generation_rate'])} ({OUTPUTS_NOTE})")
     q = agg["queue_counts"]
-    lines.append(f"  disagreement queue: {q['items']} item(s) of {block['units']} graded unit(s); by tag "
+    lines.append(f"  disagreement queue: {q['items']} item(s) of {block['units']} unit(s) sent to the grader; by tag "
                  + ", ".join(f"{t} {n}" for t, n in q["by_tag"].items()))
     if block.get("resolution"):
         lines.append(resolution_line(block["resolution"]))
+        if block["resolution_commits"] > 1:
+            lines.append(f"  the dispositions evidence was committed more than once: {block['resolution_commits']} commits in "
+                         "HEAD's history touch it (decision D-R25 allows a second record, with a DEVIATIONS.md row)")
     lines.append("  LLM means per worker and subset (mean of per-sample epoch means, normal 95% interval clipped to 0 to 3; "
-                 "primary: conditional on a parsed worker output; sensitivity: worker format breaks counted as 0):")
+                 "primary: conditional on a parsed worker output; sensitivity: worker format breaks counted as 0; each "
+                 "reading with its own sample counts):")
     for model, per_subset in sorted(agg["means"].items()):
         lines.append(f"    {names.get(model, model)}:")
         for subset, per_dim in per_subset.items():
             for d in gp.DIMENSIONS:
-                cells = [f"{words} {_num(m['mean'])} [{_num(m['ci95_low'])}, {_num(m['ci95_high'])}]"
+                cells = [f"{words} {_num(m['mean'])} [{_num(m['ci95_low'])}, {_num(m['ci95_high'])}] (samples {m['samples']}, "
+                         f"on fewer than four epochs {m['samples_fewer_than_4_epochs']}, ungraded generations "
+                         f"{m['ungraded_generations']})"
                          for words, m in ((w, per_dim[d][r]) for r, w in READINGS.items())]
-                m = per_dim[d]["primary"]
-                lines.append(f"      {subset}, {d}{marks[d]}: {'; '.join(cells)} (samples {m['samples']}, on fewer than four "
-                             f"epochs {m['samples_fewer_than_4_epochs']}, ungraded generations {m['ungraded_generations']})")
+                lines.append(f"      {subset}, {d}{marks[d]}: {'; '.join(cells)}")
     lines.append(f"  {more.NO_COMPOSED_SCORE}")
-    lines.append("  paired differences, all cases (first minus second), with the reasoning mode each worker was sent:")
+    lines.append("  paired differences, all cases (first minus second, paired 95% t interval), with the reasoning mode each "
+                 "worker was sent:")
     for p in agg["paired_differences"]:
         if p["subset"] != "all":
             continue
@@ -386,7 +485,8 @@ def judge_block(checks: Any, workers: Sequence[Any], *, sealed_dir: Any, evidenc
     """Every check of steps 2 to 6, then the block run_report prints. Called by
     run_report.build_report only when both freeze checks pass. With judge_queue_dir, the
     recorded queue dispositions are checked against the recomputed queue and reported as
-    counts and the resolution rate; without it, the resolution rate stays not available."""
+    counts and the resolution rate; without it (never on the evaluation split, see main), the
+    resolution rate stays not available."""
     if not checks.passed:  # build_report never calls it then; a second guard all the same
         raise Refused("both run-report freeze checks must pass before the sealed folder is opened")
     evidence, evidence_sha = committed_evidence(repo, evidence_path)
@@ -399,7 +499,7 @@ def judge_block(checks: Any, workers: Sequence[Any], *, sealed_dir: Any, evidenc
         looks = more.look_block(repo, evidence, rr.load_report_figures().committed_gap)
     except more.LineError as e:
         raise Refused(f"acceptance looks: {e}") from None
-    resolution = None
+    resolution, commits = None, None
     still = dict(RESOLUTION_NOT_AVAILABLE)
     if judge_queue_dir is not None:
         jq = _load("judge_queue")
@@ -409,16 +509,17 @@ def judge_block(checks: Any, workers: Sequence[Any], *, sealed_dir: Any, evidenc
         resolution = jq.resolution_block(
             got["queue"], judge_queue_dir, queue_evidence, repo,
             queue_sha256=str(evidence["sealed"]["files"][gc.SEALED_QUEUE]), run=run_id)
+        resolution = {**resolution, "resolution": _with_interval(resolution["resolution"], "disposed", "queue_items")}
+        commits = evidence_commits(repo, queue_evidence)
         still.pop(RESOLUTION_KEY)
     block = {
         "evidence_file": evidence_path.name, "evidence_sha256": evidence_sha,
         "sealed_files": dict(evidence["sealed"]["files"]), "bootstrap_seed": evidence["seeds"]["bootstrap"],
         "units": len(got["plan"]["units"]), "names": _names(got["worker_logs"], workers),
         "aggregates": agg,
-        "disagreement": {"pair_rate": agg["breaker"]["pair_rate"],
-                         "generation_rate": agg["breaker"]["generation_rate"]},
+        "disagreement": {k: _with_interval(agg["breaker"][k], "tagged", "denominator") for k in ("pair_rate", "generation_rate")},
         "queue_volume": agg["queue_counts"]["items"],
-        "resolution": resolution,
+        "resolution": resolution, "resolution_commits": commits,
         "still_not_available": still,
         "dimensions": more.dimension_rows(agg["gate"]["complete"], gp.DIMENSIONS),
         "looks": looks,
@@ -450,14 +551,18 @@ def parser() -> argparse.ArgumentParser:
                    help=f"the committed grading evidence file (default {EVIDENCE_DEFAULT.as_posix()} in --repo)")
     p.add_argument("--judge-queue-dir", default=None,
                    help="the judge queue folder holding dispositions.csv (scripts/judge_queue.py record); "
-                        "when given, the resolution rate and counts per value are reported")
+                        "needed on the evaluation split; the resolution rate and counts per value are reported")
     p.add_argument("--judge-queue-evidence", default=None,
                    help=f"the committed dispositions evidence file (default "
-                        f"{JUDGE_QUEUE_EVIDENCE_DEFAULT.as_posix()} in --repo); used with --judge-queue-dir")
+                        f"{JUDGE_QUEUE_EVIDENCE_DEFAULT.as_posix()} in --repo, the only one the evaluation split takes); "
+                        f"used with --judge-queue-dir")
     p.add_argument("--cpa-dir", default=None,
                    help="the private accountant folder holding plan-X.json and grades-X.csv (scripts/cpa_baseline.py)")
     p.add_argument("--cpa-connection", action="append", type=_connection, default=None, metavar="X=TEXT",
                    help="any connection of accountant X to the author, \"none\" included; one per grades file")
+    p.add_argument("--first-report", default=None,
+                   help="the JSON of the report printed before the accountants' grades were in; used with --cpa-dir, "
+                        "which needs it on the evaluation split")
     return p
 
 
@@ -473,13 +578,30 @@ def main(argv: Sequence[str] | None = None, *, resamples: int = gs.BOOTSTRAP_RES
                            judge_queue_evidence=args.judge_queue_evidence, cpa_dir=args.cpa_dir,
                            cpa_connections=connections)
 
+    def before_figures() -> None:
+        registered = repo / JUDGE_QUEUE_EVIDENCE_DEFAULT
+        if args.judge_queue_evidence is not None and pathlib.Path(args.judge_queue_evidence).resolve() != registered.resolve():
+            raise Refused("on the evaluation split --judge-queue-evidence may only name "
+                          f"{JUDGE_QUEUE_EVIDENCE_DEFAULT.as_posix()}, the registered file")
+        if args.cpa_dir is not None and args.first_report is None:
+            raise Refused("on the evaluation split --cpa-dir needs --first-report: the report with the accountants' grades "
+                          "must equal the one printed before they were in")
+        rr.refuse_before_figures(repo, args.packet_dir, args.judge_queue_evidence)
+        if args.judge_queue_dir is None:
+            raise Refused("the judge queue is recorded, and the report would leave its dispositions out; add "
+                          "--judge-queue-dir with the folder that holds dispositions.csv")
+
     try:
+        rr.check_json_path(args.json_out)
         if args.judge_queue_evidence is not None and args.judge_queue_dir is None:
             raise Refused("--judge-queue-evidence needs --judge-queue-dir")
         if args.cpa_connection and args.cpa_dir is None:
             raise Refused("--cpa-connection needs --cpa-dir")
         if len(connections) != len(args.cpa_connection or ()):
             raise Refused("two --cpa-connection values for one accountant")
+        if args.first_report is not None and args.cpa_dir is None:
+            raise Refused("--first-report needs --cpa-dir")
+        first = read_first_report(args.first_report, repo) if args.first_report is not None else None
         workers = [rr.LogInput(label, path, rr.read_log(path, f"worker {label}"), "worker")
                    for label, path in args.worker]
         template = rr.LogInput("template", args.template, rr.read_log(args.template, "template"), "template")
@@ -487,16 +609,19 @@ def main(argv: Sequence[str] | None = None, *, resamples: int = gs.BOOTSTRAP_RES
             workers, template, packet_dir=args.packet_dir, manifest=args.manifest, freeze_commit=args.freeze_commit,
             second_look_dir=args.second_look_dir, second_look_manifest=args.second_look_manifest,
             second_look_commit=args.second_look_commit, blind_check_dir=args.blind_check_dir, repo=args.repo,
-            max_tokens_pin=args.max_tokens_pin, args=args, judge=judge)
+            max_tokens_pin=args.max_tokens_pin, args=args, judge=judge, before_figures=before_figures)
         if payload["withheld"]:
             reasons = "; ".join(payload["withheld_reasons"])
             raise Refused(f"both run-report freeze checks must pass before the sealed folder is opened: {reasons}")
+        if first is not None:
+            check_same_as_first(payload, first[0])
+            text += ("\nthe report equals the first one outside the accountant part; one other field is left out of the "
+                     "comparison, the settlement commit, because HEAD has moved on since the first report; first report "
+                     f"JSON sha256 {first[1]}")
+        elif args.cpa_dir is not None:
+            text += "\nno earlier report was given to compare this one with (--first-report)"
         if args.json_out:
-            try:
-                with open(args.json_out, "w", encoding="utf-8", newline="\n") as fh:
-                    fh.write(rr._json_safe(payload))
-            except OSError as e:
-                raise Refused(f"cannot write {args.json_out}: {type(e).__name__}") from e
+            text += "\n" + rr.write_json(args.json_out, payload)
     except (rr.Refused, rr.GateError) as e:
         print(f"REFUSED: {e}", file=sys.stderr)
         return EXIT_REFUSED

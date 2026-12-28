@@ -142,14 +142,34 @@ def test_an_accountant_with_a_page_and_no_grades_is_named(env):
     (env.folder / "grades-B.csv").unlink()
     b = block(env, {"A": "none"})
     assert b["not_returned"] == ["B"]
-    assert "accountant B: a page was built, and no grades are in the folder" in "\n".join(cc.comparison_lines(b))
+    text = "\n".join(cc.comparison_lines(b))
+    assert "  accountant B: a page was built; no grades file" in text.splitlines()
+    assert "repl" not in text.lower()
 
 
-def test_a_score_the_reliability_gate_excluded_is_marked(env):
-    b = block(env, excluded=[V])
-    assert b["excluded"] == [V]
-    assert f"{V}: the reliability gate excluded it" in "\n".join(cc.comparison_lines(b))
+def test_a_score_the_gate_or_the_breaker_excluded_is_marked_with_the_reasons(env):
+    b = block(env, excluded={V: ["breaker tripped"], G: ["below the threshold", "breaker tripped"]})
+    assert b["excluded"] == [G, V] and b["excluded_reasons"][V] == ["breaker tripped"]
+    lines = cc.comparison_lines(b)
+    assert (f"  {V}: the reliability gate or the circuit breaker excluded it (breaker tripped), so no claim uses it (decision "
+            "D-R23)") in lines
+    assert any(x.startswith(f"  {G}: ") and "(below the threshold, breaker tripped)" in x for x in lines)
+    one = block(env, excluded={V: ["breaker tripped"]})
+    assert one["excluded"] == [V] and not any(x.startswith(f"  {G}: ") for x in cc.comparison_lines(one))
     assert "reliability gate" not in "\n".join(cc.comparison_lines(block(env)))
+
+
+def test_a_breaker_trip_marks_both_scores_in_the_unseal_step(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(cc, "comparison_block", lambda *a, **kw: seen.update(kw) or {})
+    gate = {"excluded": [{"subdimension": G, "reason": "below the threshold"}]}  # the gate alone excludes one
+    got = {"plan": {"units": {}}, "replies": {"grader": {}, "calibrator": {}},
+           "aggregates": {"gate": gate, "claims": ur.gs.claims(gate, {"trip": True})}}
+    ur.accountant_block("x", {}, got, [], Path("."))
+    assert seen["excluded"] == {G: ["below the threshold", ur.gs.EXCLUSION_BREAKER], V: [ur.gs.EXCLUSION_BREAKER]}
+    got["aggregates"]["claims"] = ur.gs.claims({"excluded": []}, {"trip": False})
+    ur.accountant_block("x", {}, got, [], Path("."))
+    assert seen["excluded"] == {}
 
 
 def test_the_public_block_names_no_model_and_no_note(env):
@@ -255,21 +275,137 @@ def test_an_uncommitted_selection_is_refused(env):
 
 # --- Through the unseal step -------------------------------------------------------------------
 
-def test_the_unseal_step_prints_the_block_and_drops_the_not_available_entry(unsealed, capsys, tmp_path, monkeypatch):
+def test_the_unseal_step_prints_the_block_and_drops_the_not_available_entry(two_reports, capsys, tmp_path, monkeypatch):
+    t = two_reports
     made_up = {"note": cc.NOTE, "n": 15, "accountants": {"A": {"connection": "none"}}}
     calls = []
     monkeypatch.setattr(cc, "comparison_block", lambda *a, **k: calls.append((a, k)) or made_up)
     monkeypatch.setattr(cc, "comparison_lines", lambda b: ["== External CPA/CA baseline, made up"])
-    js = tmp_path / "r.json"
-    r = tu.run(unsealed, capsys, "--cpa-dir", str(tmp_path), "--cpa-connection", "A=none", "--json", str(js))
+    js = t.second
+    r = tu.run(t.u, capsys, *t.cpa, "--first-report", str(t.first), "--json", str(js))
     assert r.code == 0, r.err
     assert "== External CPA/CA baseline, made up" in r.out
     payload = json.loads(js.read_text(encoding="utf-8"))
     assert ur.rr.CPA_ITEM not in payload["not_available"] and payload["judge"]["accountants"] == made_up
     (folder, _, connections), kw = calls[0]
     assert connections == {"A": "none"} and folder == tmp_path and len(kw["units"]) == 48
-    gate = payload["judge"]["aggregates"]["gate"]
-    assert kw["excluded"] == [x["subdimension"] for x in gate["excluded"]]
+    claims = payload["judge"]["aggregates"]["claims"]
+    assert kw["excluded"] == {d: claims[d]["reasons"] for d in (G, V) if claims[d]["reasons"]}
+
+
+def _made_up_accountants(monkeypatch):
+    made_up = {"note": cc.NOTE, "n": 15, "accountants": {"A": {"connection": "none"}}}
+    monkeypatch.setattr(cc, "comparison_block", lambda *a, **k: made_up)
+    monkeypatch.setattr(cc, "comparison_lines", lambda b: ["== External CPA/CA baseline, made up", "  accountant A"])
+
+
+def _record_hash(u, path):
+    """Write the SHA-256 of the first report into the run record and commit it."""
+    record = u.env.repo / ur.RUN_RECORD
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(f"First report: `{sha(path.read_bytes())}`\n", encoding="utf-8")
+    git(u.env.repo, "add", ur.RUN_RECORD)
+    git(u.env.repo, "commit", "-q", "-m", "First report", when=LATER)
+
+
+def _differences(a, b, path=()):
+    if isinstance(a, dict) and isinstance(b, dict):
+        return {d for k in {*a, *b} for d in (_differences(a[k], b[k], (*path, k)) if k in a and k in b else {(*path, k)})}
+    return set() if json.dumps(a) == json.dumps(b) else {path}
+
+
+@pytest.fixture
+def two_reports(unsealed, capsys, tmp_path, monkeypatch):  # noqa: F811
+    """The report before the accountants' grades, its hash committed, and the options of the one after."""
+    first = tmp_path / "first.json"
+    r = tu.run(unsealed, capsys, "--json", str(first))
+    assert r.code == 0 and "earlier report" not in r.out and "first one" not in r.out, r.err
+    _record_hash(unsealed, first)
+    _made_up_accountants(monkeypatch)
+    cpa = ("--cpa-dir", str(tmp_path), "--cpa-connection", "A=none")
+    return SimpleNamespace(u=unsealed, first=first, cpa=cpa, second=tmp_path / "second.json")
+
+
+def test_the_second_report_equals_the_first_outside_the_accountant_part(two_reports, capsys):
+    t = two_reports
+    r = tu.run(t.u, capsys, *t.cpa, "--first-report", str(t.first), "--json", str(t.second))
+    assert r.code == 0, r.err
+    lines = r.out.splitlines()
+    assert lines[-2] == ("the report equals the first one outside the accountant part; one other field is left out of the "
+                         "comparison, the settlement commit, because HEAD has moved on since the first report; first report JSON "
+                         "sha256 " + sha(t.first.read_bytes()))
+    assert lines[-1] == f"report JSON sha256 {sha(t.second.read_bytes())}"
+    one, two = (json.loads(p.read_text(encoding="utf-8")) for p in (t.first, t.second))
+    assert _differences(one, two) == {("freezes", "settlement_commit"), ("judge", "accountants"), ("judge", "text"),
+                                      ("not_available", ur.rr.CPA_ITEM)}
+    assert two["judge"]["text"] == [*one["judge"]["text"], "== External CPA/CA baseline, made up", "  accountant A"]
+
+
+def test_a_hash_written_in_capitals_is_the_same_hash(two_reports, capsys):
+    t = two_reports
+    record = t.u.env.repo / ur.RUN_RECORD
+    record.write_text(f"First report: {sha(t.first.read_bytes()).upper()}\n", encoding="utf-8")
+    git(t.u.env.repo, "add", ur.RUN_RECORD)
+    git(t.u.env.repo, "commit", "-q", "-m", "The hash as Windows prints it", when=LATER)
+    r = tu.run(t.u, capsys, *t.cpa, "--first-report", str(t.first))
+    assert r.code == 0, r.err
+
+
+def test_a_second_report_without_the_first_is_refused_before_the_sealed_folder_is_opened(two_reports, capsys, monkeypatch):
+    with monkeypatch.context() as mp:
+        tu._never_opened(mp)
+        r = tu.run(two_reports.u, capsys, *two_reports.cpa, "--json", str(two_reports.second))
+    assert r.code == 3 and r.out == "" and not two_reports.second.exists()
+    assert ("on the evaluation split --cpa-dir needs --first-report: the report with the accountants' grades must equal the one "
+            "printed before they were in") in r.err
+
+
+def test_on_another_split_a_report_without_the_first_says_so(unsealed, capsys, tmp_path, monkeypatch):
+    # as on another split, before_figures is not called
+    monkeypatch.setattr(ur.rr, "build_report", lambda *a, **kw: ("text", {"withheld": False}))
+    r = tu.run(unsealed, capsys, "--cpa-dir", str(tmp_path), "--cpa-connection", "A=none")
+    assert r.code == 0 and r.out.splitlines()[-1] == "no earlier report was given to compare this one with (--first-report)"
+
+
+def _changed(t, edit):
+    """The first report with one change, its hash committed like an honest one."""
+    body = json.loads(t.first.read_text(encoding="utf-8"))
+    edit(body)
+    t.first.write_text(json.dumps(body), encoding="utf-8")
+    _record_hash(t.u, t.first)
+
+
+def test_another_figure_in_the_first_report_is_refused_by_the_name_of_its_part(two_reports, capsys):
+    t = two_reports
+
+    def edit(body):
+        body["run"]["review_hours"] = 98765.5
+        body["judge"]["text"][0] = "a line only the first report holds"
+        body["split_of_first"] = "gone"
+    _changed(t, edit)
+    r = tu.run(t.u, capsys, *t.cpa, "--first-report", str(t.first), "--json", str(t.second))
+    assert r.code == 3 and r.out == "" and not t.second.exists()
+    assert "differs from the first one outside the accountant part, in: judge, run, split_of_first" in r.err
+    assert "98765.5" not in r.err and "a line only" not in r.err
+
+
+def test_a_first_report_that_is_not_the_recorded_one_is_refused(two_reports, capsys, monkeypatch):
+    t = two_reports
+    option = (*t.cpa, "--first-report", str(t.first))
+    r = tu.run(t.u, capsys, "--first-report", str(t.first))
+    assert r.code == 3 and "--first-report needs --cpa-dir" in r.err and r.out == ""
+    kept = t.first.read_bytes()
+    t.first.write_bytes(kept + b" ")  # the same figures, another hash
+    r = tu.run(t.u, capsys, *option)
+    assert r.code == 3 and f"does not stand in {ur.RUN_RECORD} as committed at HEAD" in r.err and r.out == ""
+    record = t.u.env.repo / ur.RUN_RECORD
+    record.write_text(f"First report: `{sha(t.first.read_bytes())}`\n", encoding="utf-8")  # written, not committed
+    r = tu.run(t.u, capsys, *option)
+    assert r.code == 3 and "does not stand in" in r.err
+    t.first.write_bytes(kept)
+    _changed(t, lambda body: body["judge"].update(accountants={}))
+    r = tu.run(t.u, capsys, *option)
+    assert r.code == 3 and "already holds accountants' grades" in r.err and r.out == ""
 
 
 def test_the_unseal_step_makes_the_draw_again_from_the_worker_logs(tmp_path, monkeypatch):
@@ -293,7 +429,8 @@ def test_the_unseal_step_makes_the_draw_again_from_the_worker_logs(tmp_path, mon
         monkeypatch.setattr(ur.gc, "classify_generation", lambda s: ur.gc.GEN_GRADEABLE if s.good else "no")
         seen = {}
         monkeypatch.setattr(cc, "comparison_block", lambda *a, **kw: seen.update(kw) or {})
-        got = {"plan": {"units": {}}, "replies": {"grader": {}, "calibrator": {}}, "aggregates": {"gate": {"excluded": []}}}
+        got = {"plan": {"units": {}}, "replies": {"grader": {}, "calibrator": {}},
+               "aggregates": {"claims": {d: {"kept": True, "reasons": []} for d in (G, V)}}}
         ur.accountant_block("x", {}, got, logs, repo)
         return seen["expected"]
     rows = expected()("A", public)
@@ -315,9 +452,19 @@ def test_without_the_option_the_item_stays_not_available_and_bad_options_are_ref
     for extra, why in ((("--cpa-connection", "A=none"), "needs --cpa-dir"),
                        (("--cpa-dir", str(tmp_path), "--cpa-connection", "A=x", "--cpa-connection", "A=y"),
                         "two --cpa-connection values"),
-                       (("--cpa-dir", str(tmp_path)), "accountant baseline: the selection file")):
+                       (("--cpa-dir", str(tmp_path)), "--cpa-dir needs --first-report")):
         r = tu.run(unsealed, capsys, *extra)
         assert r.code == 3 and why in r.err and r.out == ""
+
+
+def test_an_accountant_folder_that_cannot_be_read_refuses_the_step(two_reports, capsys, monkeypatch):
+    t = two_reports
+
+    def broken(*a, **k):
+        raise cc.CompareError("the selection file: is not there")
+    monkeypatch.setattr(cc, "comparison_block", broken)
+    r = tu.run(t.u, capsys, *t.cpa, "--first-report", str(t.first))
+    assert r.code == 3 and "accountant baseline: the selection file" in r.err and r.out == ""
 
 
 def test_public_text_rules():
@@ -325,3 +472,12 @@ def test_public_text_rules():
     for p in (path, Path(__file__)):
         assert not re.search(DASHES, p.read_text(encoding="utf-8")) and b"\r" not in p.read_bytes()
     assert not BANNED.search(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(("part", "first", "second"), [
+    ("freezes", {"first": "a", "settlement_commit": "x"}, {"first": "b", "settlement_commit": "y"}),
+    ("not_available", {"other": "why"}, {})])
+def test_a_change_beside_the_accountants_entry_is_noticed(part, first, second):
+    report = {"judge": {"text": []}, "freezes": {"first": "a"}, "not_available": {"other": "why"}}
+    with pytest.raises(tu.ur.Refused, match=f"in: {part}$"):
+        tu.ur.check_same_as_first({**report, part: second}, {**report, part: first})

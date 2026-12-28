@@ -6,6 +6,7 @@ outputs are made up in the test. No test reads a log, runs a model or changes th
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from collections import Counter
@@ -65,7 +66,8 @@ def test_the_public_selection_names_no_model_and_binds_the_assignment():
     body = json.loads(public)
     assert not [w for w in cpa.model_words() if w.lower() in public.decode().lower()]
     assert body["assignment_sha256"] == cpa.hashlib.sha256(assignment).hexdigest()
-    assert body["seed"] == cpa.rfz.derived_seed(body["first_manifest_sha256"], cpa.RUN_ID, cpa.PURPOSE)
+    text = f"{hashlib.sha256(MANIFEST).hexdigest()}|eval-2026-11-21|cpa-baseline"   # as D-R27 states it
+    assert body["seed"] == int(hashlib.sha256(text.encode()).hexdigest()[:16], 16)
     assert body["graded"] == ["faithfulness.narrative_grounding", "completeness.narrative_coverage"]
     assert (public, assignment) == cpa.selection_bodies(KINDS, MANIFEST)
 

@@ -19,6 +19,7 @@ stubbed, as in tests/test_pilot_report.py, since a scratch repository holds no p
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -79,18 +80,22 @@ rf = rr.load_review_freeze()
 rp = rr.load_review_packet()
 REAL_COMPOSITION_CHECK = rp.check_eval_composition
 REAL_TEMPLATE_CHECK = rp.check_eval_template
+lines = rr.load_registered_lines()
+REAL_CATEGORY_CHECK = lines.category_gap
 
 
 @pytest.fixture(scope="module", autouse=True)
 def _small_eval_logs_allowed():
     """The mock evaluation-split logs here hold 3 or 55 cases, not the 200 of section 4, so
     the composition check is set aside for them; the composition tests below put the real
-    check back (REAL_COMPOSITION_CHECK). Most packets here hold worker runs only, so the
+    check back (REAL_COMPOSITION_CHECK). The check of the adversarial categories is set aside
+    and put back in the same way (REAL_CATEGORY_CHECK). Most packets here hold worker runs only, so the
     template check of decision D-R20 is set aside too; the template tests put it back
     (REAL_TEMPLATE_CHECK)."""
     mp = pytest.MonkeyPatch()
     mp.setattr(rp, "check_eval_composition", lambda log, name: None)
     mp.setattr(rp, "check_eval_template", lambda runs, split: None)
+    mp.setattr(lines, "category_gap", lambda samples: None)
     yield
     mp.undo()
 
@@ -330,6 +335,28 @@ def copy_env(env: SimpleNamespace, dest: Path) -> SimpleNamespace:
                            d2=dest / "second-look", d3=dest / "blind-check", logs=env.logs)
 
 
+def record_queue(env: SimpleNamespace, run: str | None = RUN_ID, commit: bool = True, queue: str = "a" * 64) -> None:
+    """A made-up judge-queue record: the dispositions evidence that names the run and its sealed queue,
+    and the grading evidence that names that queue, committed."""
+    jq = rr.load_judge_queue()
+    path, grading = env.repo / jq.EVIDENCE_DEFAULT, env.repo / jq.uns.EVIDENCE_DEFAULT
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"evidence": jq.EVIDENCE_KIND, "run": run, "queue_json_sha256": queue}), encoding="utf-8")
+    grading.write_text(json.dumps({"evidence": "full-run grading", "sealed": {"files": {"queue.json": "a" * 64}}}), encoding="utf-8")
+    if commit:
+        git(env.repo, "add", jq.EVIDENCE_DEFAULT.as_posix(), jq.uns.EVIDENCE_DEFAULT.as_posix())
+        git(env.repo, "commit", "-q", "-m", "Judge queue dispositions", when=LATER)
+
+
+def archived(commit: str) -> str:
+    return f"https://web.archive.org/web/20261225212459/https://github.com/someone/repo/commit/{commit}"
+
+
+def cli_args(env: SimpleNamespace, logs, *extra: str) -> list[str]:
+    return ["--worker", f"alpha={logs['alpha']}", "--worker", f"beta={logs['beta']}", "--template", logs["template"],
+            "--packet-dir", str(env.packet), "--second-look-dir", str(env.d2), "--repo", str(env.repo), *extra]
+
+
 def report(env: SimpleNamespace, workers, template, **kw):
     args = dict(packet_dir=str(env.packet), second_look_dir=str(env.d2), repo=str(env.repo))
     if env.d3.exists():
@@ -389,25 +416,14 @@ NAMES_NEVER_SHOWN = ("alpha", "beta", "gamma", HAIKU, SONNET5, SONNET55, OPUS)
 
 
 def assert_withheld(text, payload, why):
-    """The withheld path on the evaluation split (section 9): the reasons and counts over all
-    logs together only, with no model name, no run label and no per-model rate or score."""
-    assert payload["withheld"] is True
-    assert "Review-settled and audit-adjusted figures: withheld" in text
-    assert any(why in r for r in payload["withheld_reasons"]), payload["withheld_reasons"]
-    shown = text.split("== Not available", 1)[0]  # the not-available list names items, never a figure
-    for kind in ("review_settled", "audit_adjusted", "route_blind", "code_only"):
-        assert f"{rr.FIGURE_NAMES[kind]} content-pass^4" not in shown
-    assert "anchor means" not in shown and "second-look gate" not in shown and "== H3" not in shown
-    assert "citation-pass^4" not in shown and "routing rate" not in shown and "== Worker" not in shown
-    assert "Template baseline" not in shown
-    assert payload["workers"] == {} and payload["template"] is None
-    t = payload["totals"]
-    assert t["epochs"] == 12 * t["logs"] and t["errored_epochs"] == 1 and t["carried_epochs"] == 1
-    # decision D-R20: the errored epoch is a format break, counted beside the parse failures
-    assert t["format_break_epochs"] == 1 and t["format_break_errored_epochs"] == 1 and t["unscored_epochs"] == 0
-    assert "Counts only" in text and f"over all {t['logs']} log(s) together, {t['epochs']} epochs; errored 1" in text
-    assert ("format breaks (FM-000) 1, of them errored epochs 1 (a sample error rather than a parse failure, "
-            "decision D-R20); unscored epochs 0") in text
+    """The withheld path on the evaluation split (decision D-R29): the reasons only, with no
+    figure, no count, no model name, no run label and nothing else read from a log."""
+    reasons = payload["withheld_reasons"]
+    assert any(why in r for r in reasons), reasons
+    assert payload == {"split": "eval", "rehearsal": False, "withheld": True, "withheld_reasons": reasons, "workers": {},
+                       "template": None, "freezes": None}
+    assert text.splitlines() == ["RUN REPORT: split eval", f"Every figure and every count: {rr.WITHHELD_EVAL}",
+                                 *(f"  why: {r}" for r in reasons), "RUN REPORT: DONE"]
     body = json.dumps(payload, default=str).lower()
     for name in NAMES_NEVER_SHOWN:
         assert name.lower() not in text.lower() and name.lower() not in body, name
@@ -417,7 +433,7 @@ def test_full_path_with_both_checks_passing(small, small_logs):
     commit_second(small)
     workers, template = small_items(small_logs)
     text, payload = report(small, workers, template,
-                           args=SimpleNamespace(first_archive="https://web.archive.org/web/1/x", first_archive_date=DAY))
+                           args=SimpleNamespace(first_archive=archived(small.first), first_archive_date=DAY))
     assert payload["withheld"] is False, payload["withheld_reasons"]
     assert payload["split"] == "eval" and "REHEARSAL" not in text
     alpha = payload["workers"]["alpha"]["record"]
@@ -437,7 +453,7 @@ def test_full_path_with_both_checks_passing(small, small_logs):
                     "H3 not computed", "Not available in this report", "route judge",
                     "judge-gate results", "Template baseline (reference row", "RUN REPORT: DONE"):
         assert section in text, section
-    assert "archive https://web.archive.org/web/1/x" in text
+    assert f"archive {archived(small.first)} ({DAY})" in text
     assert payload["h3"]["computed"] is False and "four roster workers" in payload["h3"]["reason"]
     # the errored epoch carries no score: its anchors count 0 in the review-settled means
     assert alpha["anchor_means"]["review_settled"]["edge"]["correctness_anchor"]["mean"] == 2.25
@@ -499,31 +515,153 @@ def test_full_path_with_both_checks_passing(small, small_logs):
     assert set(payload["not_available"]) == set(rr.NOT_AVAILABLE)
     for item in (rr.LABELING_ITEM, rr.CPA_ITEM, "disagreement rate and resolution rate"):
         assert item in payload["not_available"] and f"  {item}: not available; " in text
+    # the page is built after the scan, so the entry says only what this report reads
+    scan = next(why for item, why in payload["not_available"].items() if "Scout" in item)
+    assert scan == ("no scan result is in the run logs or the review record this report reads; scripts/after_queue.py "
+                    "score-scanners reports the scans")
 
 
 def test_full_path_with_every_archive_given_is_complete(small, small_logs):
-    commit_second(small)
-    args = SimpleNamespace(first_archive="https://web.archive.org/web/1/x", first_archive_date=DAY,
-                           second_archive="https://web.archive.org/web/2/y", second_archive_date=LATER_DAY)
+    second = commit_second(small)
+    args = SimpleNamespace(first_archive=archived(small.first), first_archive_date=DAY,
+                           second_archive=archived(second[:7]), second_archive_date=LATER_DAY)
     text, payload = report(small, *small_items(small_logs), args=args)
     assert payload["withheld"] is False and payload["incomplete"] == [] and "the run report lacks" not in text
-    assert "archive https://web.archive.org/web/2/y" in text
+    assert f"archive {archived(second[:7])} " in text
     # decision D-R20: this record does not name the template run, so the report says so
     assert payload["incomplete_template"] == rr.TEMPLATE_NOT_IN_RECORD
     assert [line for line in text.splitlines() if line.startswith("INCOMPLETE")] == [
         f"INCOMPLETE: {rr.TEMPLATE_NOT_IN_RECORD}"]
 
 
+def test_an_archive_address_of_another_page_is_no_archive_of_the_commit(small, small_logs):
+    second = commit_second(small)
+    want = "the {} freeze commit's archive URL (the address given is not an archived page of that commit)"
+    swapped = SimpleNamespace(first_archive=archived(second), first_archive_date=DAY,
+                              second_archive=archived(small.first), second_archive_date=LATER_DAY)
+    text, payload = report(small, *small_items(small_logs), args=swapped)
+    assert payload["incomplete"] == [want.format("first"), want.format("second")]
+    assert text.splitlines()[1].startswith(f"INCOMPLETE: the run report lacks {want.format('first')}")
+    for url in (f"https://github.com/someone/repo/commit/{second}", f"https://example.org/{archived(second)}",
+                archived(second).replace("/commit/", "/tree/"), archived("0" * 40), archived(second) + "?x=1"):
+        assert not rr.archive_names_commit(url, second)
+    assert rr.archive_names_commit(archived(second), second[:7]) and not rr.archive_names_commit(archived(second), None)
+
+
 def test_cli_prints_and_writes_json(small, small_logs, capsys, tmp_path):
     commit_second(small)
+    record_queue(small)
     out = tmp_path / "report.json"
-    code = rr.main(["--worker", f"alpha={small_logs['alpha']}", "--worker", f"beta={small_logs['beta']}",
-                    "--template", small_logs["template"], "--packet-dir", str(small.packet),
-                    "--second-look-dir", str(small.d2), "--repo", str(small.repo), "--json", str(out)])
+    code = rr.main(cli_args(small, small_logs, "--json", str(out)))
     stdout, err = capsys.readouterr()
     assert code == 0, err
     assert stdout.startswith("RUN REPORT: split eval") and "RUN REPORT: DONE" in stdout
     assert json.loads(out.read_text(encoding="utf-8"))["withheld"] is False
+    assert stdout.splitlines()[-1] == f"report JSON sha256 {hashlib.sha256(out.read_bytes()).hexdigest()}"
+
+
+def test_a_json_file_that_is_there_is_refused_before_a_log_is_read_and_never_overwritten(tmp_path, monkeypatch, capsys):
+    def boom(*a, **kw):
+        raise AssertionError("a log was read")
+
+    monkeypatch.setattr(rr, "read_log", boom)
+    out = tmp_path / "report.json"
+    out.write_text("the first report", encoding="utf-8")
+    assert rr.main(["--worker", "alpha=a.eval", "--template", "t.eval", "--json", str(out)]) == 3
+    stdout, err = capsys.readouterr()
+    assert stdout == "" and "report.json is already there and is never overwritten; give --json another path" in err
+    assert out.read_text(encoding="utf-8") == "the first report"
+    with pytest.raises(rr.Refused, match="cannot write .*FileExistsError"):  # a file made after the check
+        rr.write_json(str(out), {})
+    assert out.read_text(encoding="utf-8") == "the first report"
+
+
+# --- What main() asks before any figure of the evaluation split -------------------------------------
+
+def _no_queue(env, monkeypatch):
+    return "the judge queue is not recorded yet: the dispositions evidence file"
+
+
+def _uncommitted_queue(env, monkeypatch):
+    record_queue(env, commit=False)
+    return "is not committed"
+
+
+def _queue_of_another_run(env, monkeypatch):
+    record_queue(env, run="another-run")
+    return "the dispositions evidence does not fit this run: it names another run than the frozen record"
+
+
+def _queue_that_names_no_run(env, monkeypatch):
+    record_queue(env, run=None)
+    return "the dispositions evidence does not fit this run: it names another run than the frozen record"
+
+
+def _record_of_another_queue(env, monkeypatch):
+    record_queue(env, queue="b" * 64)
+    return "the dispositions evidence does not fit this run: it was made from another queue"
+
+
+def _no_grading_evidence(env, monkeypatch):
+    record_queue(env)
+    git(env.repo, "rm", "-q", rr.load_judge_queue().uns.EVIDENCE_DEFAULT.as_posix())
+    git(env.repo, "commit", "-q", "-m", "No grading evidence", when=LATER)
+    return "the grading evidence that names the sealed queue"
+
+
+def _uncommitted_code(env, monkeypatch):
+    record_queue(env)
+    monkeypatch.setattr(rr.load_clean_code(), "gap", lambda: "the code is not that of the last commit: scripts/x.py")
+    return "the code is not that of the last commit: scripts/x.py"
+
+
+@pytest.mark.parametrize("breaks", [_no_queue, _uncommitted_queue, _queue_of_another_run, _queue_that_names_no_run,
+                                    _record_of_another_queue, _no_grading_evidence, _uncommitted_code])
+def test_no_result_is_computed_or_printed_before_the_queue_and_the_code_are_committed(
+        small, small_logs, monkeypatch, capsys, tmp_path, breaks):
+    commit_second(small)
+    why = breaks(small, monkeypatch)
+    no_record_figures(monkeypatch)  # a computed figure would change the reason
+    monkeypatch.setattr(rr, "log_only_block", rr.record_block)
+    out = tmp_path / "report.json"
+    assert rr.main(cli_args(small, small_logs, "--json", str(out))) == 3
+    stdout, err = capsys.readouterr()
+    assert stdout == "" and why in err and not out.exists()
+
+
+def test_a_withheld_report_needs_no_queue_record_and_writes_the_reasons_only(small, small_logs, monkeypatch, capsys, tmp_path):
+    def boom(*a, **kw):
+        raise AssertionError("a figure or a count was taken from a log")
+
+    monkeypatch.setattr(rr.load_clean_code(), "gap", lambda: "uncommitted")
+    for name in ("log_only_block", "epoch_counts"):
+        monkeypatch.setattr(rr, name, boom)
+    out = tmp_path / "report.json"
+    # the second look is scored, not committed
+    assert rr.main(cli_args(small, small_logs, "--json", str(out))) == 0
+    stdout, _ = capsys.readouterr()
+    lines = [x for x in stdout.splitlines() if not x.startswith("report JSON")]
+    assert_withheld("\n".join(lines), json.loads(out.read_text(encoding="utf-8")), "it is not frozen")
+    assert "epoch" not in stdout and "INCOMPLETE" not in stdout and "errored" not in stdout
+
+
+def test_the_check_before_the_figures_runs_once_after_both_freezes_and_not_on_the_dev_split(
+        small, small_logs, base_log, tmp_path):
+    calls = []
+    assert report(small, *small_items(small_logs), before_figures=lambda: calls.append(1))[1]["withheld"] is True
+    assert calls == []
+    commit_second(small)
+    assert report(small, *small_items(small_logs), before_figures=lambda: calls.append(1))[1]["withheld"] is False
+    assert calls == [1]
+    dev = make_log(base_log, tmp_path / "dev.eval", SONNET5, dev_cases(), plan_for("east"), split="dev")
+    tmpl = make_log(base_log, tmp_path / "tmpl.eval", "none/none", dev_cases(), plan_for("west", routed_epochs=()),
+                    split="dev", task="icfr_agent_evals/variance_commentary_template_baseline")
+    env = freeze_first(tmp_path / "dev-run", {"gamma": dev})
+    draw_second(env)
+    score_second(env)
+    commit_second(env)
+    text, payload = report(env, *items({"gamma": dev}, tmpl), before_figures=lambda: calls.append(2))
+    assert payload["withheld"] is False and text.startswith(f"RUN REPORT ({rr.REHEARSAL})") and calls == [1]
 
 
 def test_withheld_when_no_second_look_is_given(small, small_logs, monkeypatch):
@@ -532,8 +670,6 @@ def test_withheld_when_no_second_look_is_given(small, small_logs, monkeypatch):
     workers, template = small_items(small_logs)
     text, payload = report(small, workers, template, second_look_dir=None)
     assert_withheld(text, payload, "no second look given")
-    # decision D-R20: the record does not name the template run; the withheld report says so
-    assert f"INCOMPLETE: {rr.TEMPLATE_NOT_IN_RECORD}" in text.splitlines()
 
 
 def test_withheld_when_the_second_look_manifest_is_missing(small, small_logs, monkeypatch):
@@ -618,8 +754,40 @@ def test_withheld_without_a_record(small_logs, monkeypatch):
     no_record_figures(monkeypatch)
     text, payload = rr.build_report(*small_items(small_logs))
     assert_withheld(text, payload, "no first review record given")
-    assert payload["freezes"] is None
-    assert "incomplete_template" not in payload  # no record was read, so nothing to name
+
+
+def test_a_packet_folder_that_is_not_there_is_named_without_its_path(small, small_logs, tmp_path):
+    text, payload = report(small, *small_items(small_logs), packet_dir=str(tmp_path / "made-up"))
+    assert "first record: the folder given with --packet-dir is not there" in payload["withheld_reasons"]
+    assert "made-up" not in text and "made-up" not in json.dumps(payload)
+
+
+def test_a_worker_given_under_the_name_of_another_run_is_a_gap(small, small_logs, base_log, tmp_path, monkeypatch):
+    commit_second(small)
+    alpha, beta = small_logs["alpha"], small_logs["beta"]
+    ids = {info["label"]: rid for rid, info in rf.load_frozen_record(str(small.packet)).runs.items()}
+    for first, second in (("beta", "alpha"), (ids["beta"], ids["alpha"])):  # the record's label, and its run id
+        workers, template = items({first: alpha, second: beta}, small_logs["template"])
+        with monkeypatch.context() as mp:
+            no_record_figures(mp)
+            text, payload = report(small, workers, template)
+        assert_withheld(text, payload, "worker log 1 is given under a label that the record holds for another run than "
+                                       f"{ids['alpha']}")
+        assert len(payload["withheld_reasons"]) == 2
+    # its own run id, or a label the record does not know, is no gap
+    workers, template = items({ids["alpha"]: alpha, "second worker": beta}, small_logs["template"])
+    assert report(small, workers, template)[1]["withheld"] is False
+
+
+def test_a_dev_rehearsal_takes_any_label(base_log, tmp_path):
+    dev = {label: make_log(base_log, tmp_path / f"{label}.eval", model, dev_cases(), plan_for(tag), split="dev")
+           for label, model, tag in (("alpha", HAIKU, "north"), ("beta", SONNET5, "south"))}
+    env = freeze_first(tmp_path / "dev-run", dev)
+    draw_second(env)
+    score_second(env)
+    commit_second(env)
+    text, payload = report(env, *items({"alpha": dev["beta"], "beta": dev["alpha"]}))
+    assert payload["withheld"] is False, payload["withheld_reasons"]
 
 
 def test_withheld_when_the_record_does_not_name_a_worker_log(small, small_logs, base_log, tmp_path, monkeypatch):
@@ -1382,3 +1550,9 @@ def test_public_text_rules():
         assert b"\r" not in path.read_bytes(), path
     assert not BANNED.search(SCRIPT.read_text(encoding="utf-8"))
     assert not re.search(DASHES, Path(__file__).read_text(encoding="utf-8"))
+
+
+def test_a_run_without_a_json_path_refuses_before_the_queue_record_as_well(small, small_logs, capsys):
+    commit_second(small)
+    assert rr.main(cli_args(small, small_logs)) == 3
+    assert capsys.readouterr().out == ""

@@ -382,6 +382,13 @@ def make_queue(folder: Path, items, built_on: str = TODAY):
     return SimpleNamespace(folder=folder, items=items, meta=meta, messages=msgs)
 
 
+def queue_repo(repo: Path, queue_sha: str = "ab" * 32) -> None:
+    """A repository whose committed grading evidence names the sealed queue make_queue builds from."""
+    init_repo(repo)
+    commit_file(repo, EVIDENCE_REL, gc.canonical_bytes(
+        {"evidence": "full-run grading", "sealed": {"files": {gc.SEALED_QUEUE: queue_sha}}}), "Grading evidence")
+
+
 @pytest.fixture
 def q(tmp_path):
     return make_queue(tmp_path / "mock-run-judge-queue", synthetic_items())
@@ -434,9 +441,24 @@ def test_page_escapes_its_data_and_states_no_figure_changes(q):
     assert data["storage_key"] == "judge-queue:mock-run:" + "ab" * 32
 
 
+def test_the_page_data_holds_each_judges_scores_under_its_own_name():
+    item = {"unit_id": "u1", "tags": [], "allowed_dispositions": [], "grader": {"scores": 3}, "calibrator": {"scores": 0}}
+    row = jq.page_data("mock-run", "0" * 64, [item], {"u1": []})["items"][0]
+    assert row["grader"] == {"scores": 3} and row["calibrator"] == {"scores": 0}
+
+
 def test_write_queue_refuses_a_model_id_and_writes_nothing(tmp_path):
     items = synthetic_items()
     msgs = {it["unit_id"]: [{"role": "user", "content": "text by wkr-alpha"}] for it in items}
+    with pytest.raises(jq.Refused, match="worker model id"):
+        jq.write_queue(tmp_path / "qq", run_id="r", items=items, messages=msgs, queue_sha="a", evidence_file="e",
+                       evidence_sha="b", worker_logs=[{"model": "mockllm/wkr-alpha"}], built_on=TODAY)
+    assert not (tmp_path / "qq").exists()
+
+
+def test_write_queue_refuses_a_model_id_in_any_letter_case(tmp_path):
+    items = synthetic_items()
+    msgs = {it["unit_id"]: [{"role": "user", "content": "text by WKR-Alpha"}] for it in items}
     with pytest.raises(jq.Refused, match="worker model id"):
         jq.write_queue(tmp_path / "qq", run_id="r", items=items, messages=msgs, queue_sha="a", evidence_file="e",
                        evidence_sha="b", worker_logs=[{"model": "mockllm/wkr-alpha"}], built_on=TODAY)
@@ -473,6 +495,35 @@ def test_write_queue_keeps_nothing_when_a_later_write_fails(tmp_path, monkeypatc
     with pytest.raises(jq.Refused, match="nothing is kept"):
         make_queue(tmp_path / "made" / "qq", synthetic_items())
     assert len(calls) == 3 and not (tmp_path / "made").exists()
+
+
+@pytest.mark.parametrize("left, named", [([jq.BLANK_FILE], "holds queue-blank.csv but no queue-meta.json"),
+                                         ([jq.BLANK_FILE, jq.PAGE_FILE], "holds queue-blank.csv and queue-page.html but no")])
+def test_a_build_that_was_cut_off_is_named_and_may_be_deleted(q, tmp_path, capsys, left, named):
+    path = write_sheet(tmp_path, fill_rows(jq.blank_rows(q.items), FULL))
+    for name in {jq.BLANK_FILE, jq.PAGE_FILE, jq.META_FILE} - set(left):
+        (q.folder / name).unlink()
+    kept = {n: (q.folder / n).read_bytes() for n in left}
+    with pytest.raises(jq.Refused) as e:
+        make_queue(q.folder, synthetic_items())
+    queue_repo(tmp_path / "repo")
+    r = record(q, path, capsys, tmp_path / "repo")
+    assert r.code == jq.EXIT_REFUSED and r.out == ""
+    for text in (str(e.value), r.err):
+        assert named in text and "was cut off" in text and "This folder may be deleted" in text
+    assert {p.name: p.read_bytes() for p in q.folder.iterdir()} == kept
+    shutil.rmtree(q.folder)
+    make_queue(q.folder, synthetic_items())               # the way out works
+
+
+def test_a_finished_or_recorded_folder_is_never_called_deletable(q):
+    (q.folder / jq.RECORD_FILE).write_bytes(b"a record")
+    for gone in ((), (jq.META_FILE,)):
+        for name in gone:
+            (q.folder / name).unlink()
+        with pytest.raises(jq.Refused, match="never overwritten") as e:
+            make_queue(q.folder, synthetic_items())
+        assert "deleted" not in str(e.value)
 
 
 def test_empty_queue_writes_three_files_with_no_rows(tmp_path):
@@ -591,7 +642,7 @@ def test_record_writes_a_canonical_sheet_and_counts_only_evidence(q, tmp_path, c
     path = tmp_path / "filled.csv"
     path.write_bytes(jq.csv_bytes(rows).replace(b"\n", b"\r\n"))       # a CRLF sheet is read, then written LF
     repo = tmp_path / "repo"
-    init_repo(repo)
+    queue_repo(repo)
     r = record(q, path, capsys, repo)
     assert r.code == jq.EXIT_OK, r.err
     written = (q.folder / jq.RECORD_FILE).read_bytes()
@@ -616,6 +667,37 @@ def test_record_writes_a_canonical_sheet_and_counts_only_evidence(q, tmp_path, c
     assert (q.folder / jq.RECORD_FILE).read_bytes() == written and ev_path.read_bytes() == ev_bytes
 
 
+def test_record_refuses_a_sheet_with_no_disposition_at_all(q, tmp_path, capsys):
+    repo = tmp_path / "repo"
+    queue_repo(repo)
+    blank = write_sheet(tmp_path, jq.blank_rows(q.items))
+    r = record(q, blank, capsys, repo)
+    assert r.code == jq.EXIT_REFUSED and r.out == ""
+    assert "no disposition for any of the 4 queue item(s)" in r.err and "Nothing was written" in r.err
+    assert not (q.folder / jq.RECORD_FILE).exists() and not (repo / jq.EVIDENCE_DEFAULT).exists()
+    one = write_sheet(tmp_path, fill_rows(jq.blank_rows(q.items), {"u0002": FULL["u0002"]}))
+    r = record(q, one, capsys, repo)                       # one ruling of four is a partial sheet, which is allowed
+    assert r.code == jq.EXIT_OK and "resolution rate: 1 of 4 (0.2500)" in r.out
+
+
+def test_a_record_that_was_cut_off_is_named_with_the_way_back(q, tmp_path, capsys):
+    repo = tmp_path / "repo"
+    queue_repo(repo)
+    path = write_sheet(tmp_path, fill_rows(jq.blank_rows(q.items), FULL))
+    left = q.folder / jq.RECORD_FILE
+    left.write_bytes(path.read_bytes())                    # what a stop between the two writes leaves
+    r = record(q, path, capsys, repo)
+    assert r.code == jq.EXIT_REFUSED and r.out == ""
+    for words in ("the record step was cut off between its two writes", "never overwritten", "remove dispositions.csv by hand",
+                  "add a row to DEVIATIONS.md (decision D-R25)"):
+        assert words in r.err
+    assert left.read_bytes() == path.read_bytes() and not (repo / jq.EVIDENCE_DEFAULT).exists()
+    left.unlink()
+    assert record(q, path, capsys, repo).code == jq.EXIT_OK
+    again = record(q, path, capsys, repo)                  # both files are there: a finished record, not a cut one
+    assert again.code == jq.EXIT_REFUSED and "cut off" not in again.err
+
+
 def test_record_refuses_when_the_evidence_exists_and_writes_nothing(q, tmp_path, capsys):
     path = write_sheet(tmp_path, fill_rows(jq.blank_rows(q.items), FULL))
     ev = tmp_path / "ev.json"
@@ -625,9 +707,30 @@ def test_record_refuses_when_the_evidence_exists_and_writes_nothing(q, tmp_path,
     assert not (q.folder / jq.RECORD_FILE).exists()
 
 
+@pytest.mark.parametrize("named, why", [("ef" * 32, "it was made from another queue"), (None, "is missing")])
+def test_record_refuses_a_queue_folder_that_is_not_of_the_committed_grading_evidence(q, tmp_path, capsys, named, why):
+    repo = tmp_path / "repo"
+    init_repo(repo) if named is None else queue_repo(repo, named)
+    path = write_sheet(tmp_path, fill_rows(jq.blank_rows(q.items), FULL))
+    r = record(q, path, capsys, repo)
+    assert r.code == jq.EXIT_REFUSED and r.out == "" and jq.META_FILE in r.err and why in r.err
+    assert not (q.folder / jq.RECORD_FILE).exists() and not (repo / jq.EVIDENCE_DEFAULT).exists()
+
+
+def test_a_second_record_of_the_run_at_another_path_is_refused(q, tmp_path, capsys):
+    repo = tmp_path / "repo"
+    queue_repo(repo)
+    assert record(q, write_sheet(tmp_path, fill_rows(jq.blank_rows(q.items), {"u0002": FULL["u0002"]})), capsys, repo).code == 0
+    again = make_queue(tmp_path / "copy-judge-queue", synthetic_items())
+    r = record(again, write_sheet(tmp_path, fill_rows(jq.blank_rows(q.items), FULL), "full.csv"), capsys, repo,
+               "--evidence", str(repo / "docs/evidence/grading/second.json"))
+    assert r.code == jq.EXIT_REFUSED and "one run has one record" in r.err
+    assert not (again.folder / jq.RECORD_FILE).exists() and not (repo / "docs/evidence/grading/second.json").exists()
+
+
 def test_record_refuses_an_evidence_path_under_a_file_and_a_retry_then_works(q, tmp_path, capsys):
     repo = tmp_path / "repo"
-    init_repo(repo)
+    queue_repo(repo)
     path = write_sheet(tmp_path, fill_rows(jq.blank_rows(q.items), FULL))
     blocker = repo / "blocker"
     blocker.write_text("a file, not a folder\n", encoding="utf-8")
@@ -651,7 +754,7 @@ def test_record_refuses_a_repo_that_is_missing_or_not_git_and_evidence_outside_i
     assert r.code == jq.EXIT_REFUSED and "is not a git work tree" in r.err
     assert not (plain / "docs").exists()
     repo = tmp_path / "repo"
-    init_repo(repo)
+    queue_repo(repo)
     outside = tmp_path / "outside" / "ev.json"
     r = record(q, path, capsys, repo, "--evidence", str(outside))
     assert r.code == jq.EXIT_REFUSED and "is not inside the repository" in r.err
@@ -661,7 +764,7 @@ def test_record_refuses_a_repo_that_is_missing_or_not_git_and_evidence_outside_i
 @pytest.mark.parametrize("error", [OSError("disk full"), KeyboardInterrupt()])
 def test_record_keeps_nothing_when_the_evidence_write_fails(q, tmp_path, capsys, monkeypatch, error):
     repo = tmp_path / "repo"
-    init_repo(repo)
+    queue_repo(repo)
     path = write_sheet(tmp_path, fill_rows(jq.blank_rows(q.items), FULL))
     calls = flaky_writes(monkeypatch, 2, error)
     if isinstance(error, KeyboardInterrupt):
@@ -671,7 +774,7 @@ def test_record_keeps_nothing_when_the_evidence_write_fails(q, tmp_path, capsys,
         r = record(q, path, capsys, repo)
         assert r.code == jq.EXIT_REFUSED and r.out == "" and "nothing is kept" in r.err
     assert len(calls) == 2
-    assert not (q.folder / jq.RECORD_FILE).exists() and not (repo / "docs").exists()
+    assert not (q.folder / jq.RECORD_FILE).exists() and not (repo / jq.EVIDENCE_DEFAULT).exists()
     monkeypatch.undo()
     again = record(q, path, capsys, repo)
     assert again.code == jq.EXIT_OK, again.err
@@ -680,7 +783,7 @@ def test_record_keeps_nothing_when_the_evidence_write_fails(q, tmp_path, capsys,
 def test_record_of_an_empty_queue_gives_a_null_rate(tmp_path, capsys):
     e = make_queue(tmp_path / "empty", [])
     path = write_sheet(tmp_path, [])
-    init_repo(tmp_path / "repo")
+    queue_repo(tmp_path / "repo")
     r = record(e, path, capsys, tmp_path / "repo")
     assert r.code == jq.EXIT_OK, r.err
     ev = json.loads((tmp_path / "repo" / jq.EVIDENCE_DEFAULT).read_text(encoding="utf-8"))
@@ -694,7 +797,7 @@ def test_record_of_an_empty_queue_gives_a_null_rate(tmp_path, capsys):
 @pytest.fixture
 def recorded(q, tmp_path, capsys):
     repo = tmp_path / "repo"
-    init_repo(repo)
+    queue_repo(repo)
     rows = fill_rows(jq.blank_rows(q.items), {k: FULL[k] for k in ("u0001", "u0002", "u0004")})
     assert record(q, write_sheet(tmp_path, rows), capsys, repo).code == 0
     ev = repo / jq.EVIDENCE_DEFAULT
@@ -992,9 +1095,51 @@ def test_page_guards_against_silent_changes(q, tmp_path):
     assert got["storageOff"].startswith(ui["storage_off"])
 
 
+_FLOW_TWO_VISITS = r"""
+(async function(){
+  const out = {};
+  eval(SCRIPT);
+  out.box1 = els.date.value;
+  pick("u0004", PLAN.v.amb); out.untouched = document.getElementById("status").textContent;
+  type("reviewer", PLAN.reviewer); type("date", PLAN.typed);
+  pick("u0001", PLAN.v.cc); pick("u0002", PLAN.v.gw);
+  // the page is opened again: what the browser keeps stays, and an older page may have kept a date there
+  if (PLAN.olderPage) for (const k in store) store[k] = JSON.stringify({...JSON.parse(store[k]), date: PLAN.typed});
+  els.status.textContent = "";
+  eval(SCRIPT);
+  out.box2 = els.date.value;
+  pick("u0003", PLAN.v.gc); out.second = els.status.textContent;
+  els.save.listeners.click(); out.saved = await blobs[blobs.length - 1].text();
+  out.kept = Object.values(store).join("");
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+@pytest.mark.parametrize("older_page", [False, True])
+def test_a_typed_date_holds_for_the_visit_and_not_for_the_next_one(q, tmp_path, older_page):
+    plan = {"reviewer": REVIEWER, "typed": YESTERDAY, "olderPage": older_page, "v": {"gc": GC_, "cc": CC_, "gw": GW_, "amb": AMB_}}
+    got = run_page(q, tmp_path, _FLOW_TWO_VISITS, plan)
+    rows, gaps = jq.parse_sheet(got["saved"].encode("utf-8"), "saved")
+    assert gaps == []
+    assert {r["unit_id"]: r["disposed_on"] for r in rows} == {"u0001": YESTERDAY, "u0002": YESTERDAY, "u0003": TODAY,
+                                                              "u0004": TODAY}
+    assert got["box1"] == got["box2"] == TODAY and '"date"' not in got["kept"]
+    assert got["untouched"] == got["second"] == ""          # a box nobody touched holds a good date
+
+
 def test_cli_refuses_an_unknown_command_and_missing_arguments(capsys):
     assert jq.main(["frobnicate"]) == jq.EXIT_REFUSED
     assert "REFUSED: give one command" in capsys.readouterr().err
     with pytest.raises(SystemExit) as e:
         jq.main(["validate", "--queue-dir", "x"])
     assert e.value.code == jq.EXIT_REFUSED
+
+
+def test_the_meta_file_is_written_last(tmp_path, monkeypatch):
+    """A build that is killed half way holds no meta file, so it cannot look finished."""
+    seen = []
+    monkeypatch.setattr(jq, "write_all_new", lambda files: seen.extend(p.name for p, _ in files))
+    make_queue(tmp_path / "queue", synthetic_items())
+    assert seen[-1] == jq.META_FILE and len(seen) == 3

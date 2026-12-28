@@ -38,15 +38,13 @@ look is done and frozen by a second manifest commit"):
   2. the second-look freeze (review_freeze check_second_look_freeze).
 If a check fails, or no second look is given, the review-settled and audit-adjusted
 figures are withheld, the report says why, and it never computes them. On the evaluation
-split it then prints the withheld reasons and counts over all logs together only (epochs,
-errored epochs, format breaks and carried failed trials), with no model name, no run label
-and no per-model rate or score, in the text and the JSON alike (section 9: "Until the
-second look is frozen ... no per-model score the run prints is read, and the packet job
-prints counts only"); a gap names a worker log by its place in the --worker list. A dev
-rehearsal prints the figures that read the log alone: the route-blind upper bound, the
-code-only extractor health figure with the routed-epoch rate and findings per routed
-epoch, citation-pass^4 with its counts, the format-break and errored-epoch counts, the
-code-caught FM counts and each model's routing rate. With both checks passing it prints,
+split it then prints and writes the reasons only: no figure, no count and nothing else read
+from a log, in the text and the JSON alike, because the author rules on the judge queue
+without seeing any result (decision D-R29); a gap names a worker log by its place in the
+--worker list. A dev rehearsal prints the figures that read the log alone: the route-blind
+upper bound, the code-only extractor health figure with the routed-epoch rate and findings
+per routed epoch, citation-pass^4 with its counts, the format-break and errored-epoch counts,
+the code-caught FM counts and each model's routing rate. With both checks passing it prints,
 per worker and subset, every item of the section 8 run report list this repository can
 compute, each review-settled and audit-adjusted figure labeled with the worker's
 second-look gate result (confirmed, review not confirmed, or second look empty, never
@@ -55,15 +53,27 @@ audit-adjusted figures too when the record names its run; when it does not and i
 routes, the row says it is not review-settled), each log's header revision commit beside
 the manifest's run commit, and H3 (icfr_agent_evals/h3.py) on the review-settled,
 audit-adjusted and before-D-R9 readings with the second-look gate per worker. It also prints
-Sample Consistency with FM-007, the H1, H2 and H4 verdicts, the labeling kappa with the name
-the labeled subset earns, and, when an amendment is recorded, the amended figures beside the
-frozen ones (scripts/report_figures.py; a recorded amendment that fails a check is refused). A
-dev rehearsal prints Sample Consistency and an H4 line marked as a rehearsal. On the
-evaluation split a missing archive URL or date prints an INCOMPLETE heading, and so does a
-frozen record that does not name the template run (decision D-R20: the template baseline
-goes in the review packet); the exit code is unchanged. An item the repository cannot
+Sample Consistency with FM-007, citation-pass^4 beside H3, the H1, H2 and H4 verdicts, the
+labeling kappa with the name the labeled subset earns, and, when an amendment is recorded, the
+amended figures beside the frozen ones (scripts/report_figures.py; a recorded amendment that
+fails a check is refused). A dev rehearsal prints Sample Consistency and an H4 line marked as a
+rehearsal. On the evaluation split a missing archive URL or date prints an INCOMPLETE heading,
+and so does a frozen record that does not name the template run (decision D-R20: the template
+baseline goes in the review packet); the exit code is unchanged. An item the repository cannot
 compute yet, or a section 8 primary outcome this report does not print, is listed as not
-available, with the reason.
+available, with the reason. Beside the second look, H1 and H3 the report names the two known
+limits of the review (DEVIATIONS.md, 2026-12-26), and beside H1 how many more outputs scored 0
+would put each anchor's mean below the threshold.
+
+Before any figure of the evaluation split. With both checks passing, main() asks two more
+things before a figure is computed (refuse_before_figures): the scripts and the package are
+those of the last commit of the repository this script sits in (scripts/clean_code.py), and
+the author's rulings on the judge queue are committed for this run (decision D-R29: the
+author rules without seeing any result). A withheld report needs neither: it prints no figure
+and no count.
+
+The JSON file. --json never writes over a file: one that is already there is refused before a
+log is read. The last line printed is then the SHA-256 of the JSON written.
 
 Decision D-R20 (2026-11-15). An errored epoch is a format break (FM-000): it counts in the
 FM counts by code and subset and in the format-break rate, with the count of errored epochs
@@ -81,7 +91,9 @@ epoch (errored or unscored) is never dropped: it stays a failed trial in the row
 Each worker row states the reasoning mode sent, read from the recorded model-call request
 of every evaluated-model ModelEvent (section 5), never from the run config; a worker log
 whose events record more than one mode is refused. An evaluation-split log that does not
-hold the 200 cases of section 4 (146 synthetic, 30 edge, 24 adversarial) is refused.
+hold the 200 cases of section 4 (146 synthetic, 30 edge, 24 adversarial) is refused, and so is
+one whose adversarial cases do not hold one category each, the same on every try, with four
+cases in each of the six categories.
 
 A frozen record that passes both checks but does not cover a worker log
 (trials.RecordError) is refused, every gap counted.
@@ -90,13 +102,15 @@ Exit codes:
   0  report printed (the withheld path included)
   3  refused: a recorded amendment that is incomplete or fails a check, a missing or
      unreadable log, an evaluation-split log without the unlock, an evaluation-split log
-     that does not hold the 200 cases of section 4, a worker log whose model events record
+     that does not hold the 200 cases of section 4 or four cases of each adversarial
+     category, a worker log whose model events record
      more than one reasoning mode, logs on different splits, a log that is not a whole
      successful run at k = 4, a worker log off the section 5 run configuration, logs whose
      Task version or dataset content differ, two worker logs of one model, a template log
      that is not the template baseline (or a worker log that is), a record that passes
-     both checks but does not cover a worker log, an output path that cannot be written, a
-     help request, or any argument error
+     both checks but does not cover a worker log, on the evaluation split with both checks
+     passing a judge queue that is not recorded or code that is not committed, a --json file
+     that is already there or cannot be written, a help request, or any argument error
 """
 
 from __future__ import annotations
@@ -105,6 +119,10 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import math
+import os
+import re
+import statistics
 import sys
 from collections import Counter, defaultdict
 from functools import lru_cache
@@ -126,6 +144,8 @@ REPORT_FIGURES_SCRIPT = SCRIPTS_DIR / "report_figures.py"
 GRADING_COMMON_SCRIPT = SCRIPTS_DIR / "grading_common.py"
 REGISTERED_LINES_SCRIPT = SCRIPTS_DIR / "registered_lines.py"
 REVIEW_AMEND_SCRIPT = SCRIPTS_DIR / "review_amend.py"
+JUDGE_QUEUE_SCRIPT = SCRIPTS_DIR / "judge_queue.py"
+CLEAN_CODE_SCRIPT = SCRIPTS_DIR / "clean_code.py"
 K = rel.PREREGISTERED_K
 EVAL_SPLIT, DEV_SPLIT = "eval", "dev"
 ALL = "all"
@@ -149,6 +169,9 @@ LOG_KINDS: tuple[str, ...] = (trials.ROUTE_BLIND, trials.CODE_ONLY)
 SENSITIVITY_KINDS: tuple[str, ...] = (*RECORD_KINDS, trials.ROUTE_BLIND)
 WITHHELD = ("withheld: no review-settled or audit-adjusted figure is computed or read until the first record "
             "and the second look are both frozen and checked (pre-registration section 8)")
+WITHHELD_EVAL = ("withheld: on the evaluation split this report prints and writes no figure and no count until the first "
+                 "record and the second look are both frozen and checked (pre-registration section 8), because the author "
+                 "rules on the judge queue without seeing any result (decision D-R29)")
 REHEARSAL = "REHEARSAL on the dev split, not an evaluation run"
 LABELING_ITEM = "the labeling kappa, the adjudicated-case count and the name the 54-case labeled subset earns"
 CPA_ITEM = "the external CPA/CA baseline (15 cases)"
@@ -167,8 +190,8 @@ NOT_AVAILABLE: dict[str, str] = {
         "the accountants' grades are not in the run logs or the review record; scripts/unseal_report.py --cpa-dir "
         "reports them beside the graders' (decision D-R27)"),
     "Inspect Scout scan results (evaluation awareness, refusals, missing commands) with the scanners' validation accuracy": (
-        "the scans of the evaluation transcripts have not run, and their results would not be in the run logs or the "
-        "review record this report reads"),
+        "no scan result is in the run logs or the review record this report reads; scripts/after_queue.py "
+        "score-scanners reports the scans"),
     "disagreement rate and resolution rate": (
         "the disagreement queue is not in the run logs or the review record this report reads"),
 }
@@ -227,6 +250,17 @@ def load_grading_common() -> Any:
 def load_review_amend() -> Any:
     """scripts/review_amend.py: the amendment columns, row checks and amended record."""
     return _load_sibling("review_amend_for_run_report", REVIEW_AMEND_SCRIPT)
+
+
+def load_judge_queue() -> Any:
+    """scripts/judge_queue.py: the check that the queue rulings are committed. Loaded only when
+    asked for, because it imports the grading job, which imports this script."""
+    return _load_sibling("judge_queue", JUDGE_QUEUE_SCRIPT)
+
+
+def load_clean_code() -> Any:
+    """scripts/clean_code.py: whether the running code is the code of the last commit."""
+    return _load_sibling("clean_code", CLEAN_CODE_SCRIPT)
 
 
 def load_review_freeze() -> Any:
@@ -330,6 +364,10 @@ def check_log(log: Any, role: str, name: str, max_tokens_pin: int | None = None)
     for sid, eps in sorted(epochs_of.items()):
         if sorted(eps) != list(range(1, K + 1)):
             raise Refused(f"{role} log {name} sample {sid} holds epochs {sorted(eps)}, not 1 to {K}")
+    if split == EVAL_SPLIT:
+        gap = load_registered_lines().category_gap(s for s in log.samples if _kind_of_sample(s) == ADVERSARIAL)
+        if gap:
+            raise Refused(f"{role} log {name}: {gap}")
     is_template = rel.is_template_baseline_log(log)
     if (role == "template") != is_template:
         raise Refused(f"{role} log {name} runs task {log.eval.task!r}")
@@ -446,14 +484,16 @@ def check_first_record(checks: Checks, packet_dir: str | None, *, repo: Path, ma
                        split: str) -> None:
     """The first record and its freeze, the scripts/pilot_report.py load_review_record path
     with this report's repository: check_record_files, freeze_commit_gaps,
-    running_package_gap and package_code_gaps; then the logs it names."""
+    running_package_gap and package_code_gaps; then the logs it names. On the evaluation split a
+    --worker label that the record holds for another run, as its id or its label, is a gap; a label
+    the record does not know is allowed."""
     if packet_dir is None:
         checks.first_gaps.append("no first review record given (--packet-dir)")
         return
     pr = load_pilot_report()
     rf = load_review_freeze()
     if not Path(packet_dir).is_dir():
-        checks.first_gaps.append(f"{packet_dir} is not a packet directory")
+        checks.first_gaps.append("the folder given with --packet-dir is not there")
         return
     try:
         record = rf.load_frozen_record(str(packet_dir))
@@ -479,8 +519,8 @@ def check_first_record(checks: Checks, packet_dir: str | None, *, repo: Path, ma
         for rid, info in runs.items():
             by_eval[str((info or {}).get("eval_id"))].append(rid)
         given = set()
-        # Section 9: on the evaluation split a withheld report names no run label, so a gap
-        # names a worker log by its place in the --worker list.
+        # On the evaluation split a withheld report names no run label, so a gap names a worker
+        # log by its place in the --worker list.
         shown = {w.label: (w.label if split != EVAL_SPLIT else str(i)) for i, w in enumerate(workers, start=1)}
         for item in (*workers, *([template] if template is not None else [])):
             who = f"worker log {shown[item.label]}" if item.role == "worker" else "the template log"
@@ -497,6 +537,9 @@ def check_first_record(checks: Checks, packet_dir: str | None, *, repo: Path, ma
             given.add(rid)
             checks.run_ids[item.label] = rid
             info = runs[rid] or {}
+            others = {name for r, i in runs.items() if r != rid for name in (r, str((i or {}).get("label") or ""))}
+            if split == EVAL_SPLIT and item.role == "worker" and item.label in others:
+                gaps.append(f"{who} is given under a label that the record holds for another run than {rid}")
             if str(info.get("sha256")) != item.sha256:
                 gaps.append(f"{who} does not hash to the SHA-256 the record holds for run {rid}")
             recorded_split = EVAL_SPLIT if info.get("split") == EVAL_SPLIT else DEV_SPLIT
@@ -527,6 +570,27 @@ def check_second_look(checks: Checks, second_look_dir: str | None, *, repo: Path
         worker_runs=workers)
     checks.second_manifest, checks.second_info = man, info
     checks.second_gaps.extend(gaps)
+
+
+def refuse_before_figures(repo: Path, packet_dir: str, evidence: str | Path | None = None) -> None:
+    """What main() asks on the evaluation split once both freeze checks have passed, before any
+    figure is computed or any sealed file is touched: the code that runs is committed, and the
+    author's rulings on the judge queue are committed, name the run of the frozen record and were
+    given on the sealed queue that the committed grading evidence names.
+    evidence is the dispositions evidence file (default: the one scripts/judge_queue.py names)."""
+    gap = load_clean_code().gap()
+    if gap:
+        raise Refused(gap)
+    jq = load_judge_queue()
+    try:
+        body, _ = jq.committed_evidence(repo, Path(evidence) if evidence is not None else repo / jq.EVIDENCE_DEFAULT)
+    except jq.Refused as e:
+        raise Refused(f"the judge queue is not recorded yet: {e}. The author rules on it without seeing any result, so no "
+                      "result is printed before that record is committed (decision D-R29)") from None
+    run = str(load_review_freeze().load_frozen_record(packet_dir).meta.get("run_id"))
+    gaps = jq.other_queue_gaps(repo, body, run=run)
+    if gaps:
+        raise Refused("the dispositions evidence does not fit this run: " + "; ".join(gaps))
 
 
 # --- Subsets ------------------------------------------------------------------------------------
@@ -660,10 +724,25 @@ def _epoch_kinds(sample: Any, carried: bool) -> tuple[bool, bool, bool]:
     return errored or _parse_failure(sample), errored, carried and not errored
 
 
+def share_interval(cases: Iterable[tuple[int, int]]) -> list[float] | None:
+    """The normal 95% interval of the mean per-case share, cut off at 0 and 1, from one
+    (tries counted, tries) pair per case. The tries of one case are not independent, so the
+    standard error is taken over the cases, as trials.anchor_means does. None when every case
+    has the same share (no try counted, or every one): the standard error is then 0 and says
+    nothing."""
+    shares = [x / n for x, n in cases]
+    if len(set(shares)) < 2:
+        return None
+    mean, half = statistics.fmean(shares), 1.96 * statistics.stdev(shares) / math.sqrt(len(shares))
+    return [max(0.0, mean - half), min(1.0, mean + half)]
+
+
 def epoch_counts(log: Any) -> dict[str, dict[str, Any]]:
     """Per subset, from the log alone: epochs, format-break epochs (FM-000: a parse failure
-    or, decision D-R20, an errored epoch) with the format-break rate and, beside it, how many
-    of them are errored epochs (a sample error rather than a parse failure), errored epochs,
+    or, decision D-R20, an errored epoch) with the format-break rate, its interval over the
+    per-case shares (share_interval) and the cases with at least one format break with their
+    Clopper-Pearson interval over cases, and how many of the format-break epochs are errored
+    epochs (a sample error rather than a parse failure), errored epochs,
     unscored epochs (a trial anchor missing or not numeric, no sample error), carried epochs
     (review_packet carried_reasons: a sample error or an unscored trial anchor, a failed
     trial with no finding unit), routed epochs (any section 10(c) route, settleable or not),
@@ -673,6 +752,7 @@ def epoch_counts(log: Any) -> dict[str, dict[str, Any]]:
     rp = load_review_packet()
     _, facts = trials._collect(log.samples, K)  # the routes grouped exactly as the packet groups them
     out: dict[str, dict[str, Any]] = {}
+    breaks: dict[str, dict[str, list[int]]] = {}  # subset -> case -> [format breaks, tries]
     by_ident = {(str(s.id), int(s.epoch)): s for s in log.samples}
     for ident, f in facts.items():
         s = by_ident[ident]
@@ -684,6 +764,9 @@ def epoch_counts(log: Any) -> dict[str, dict[str, Any]]:
                                           "routed_epochs": 0, "findings": 0, "fm_codes": Counter()})
             row["epochs"] += 1
             row["format_break_epochs"] += fb
+            case = breaks.setdefault(subset, {}).setdefault(ident[0], [0, 0])
+            case[0] += fb
+            case[1] += 1
             row["format_break_errored_epochs"] += fb and errored
             row["errored_epochs"] += errored
             row["unscored_epochs"] += unscored
@@ -691,34 +774,17 @@ def epoch_counts(log: Any) -> dict[str, dict[str, Any]]:
             row["routed_epochs"] += f.routed
             row["findings"] += len(f.findings)
             row["fm_codes"].update(dict.fromkeys(f.codes, 1))
-    for row in out.values():
+    for subset, row in out.items():
+        cases = list(breaks[subset].values())
         row["format_break_rate"] = row["format_break_epochs"] / row["epochs"] if row["epochs"] else None
+        row["format_break_ci95"] = share_interval(cases)
+        row["format_break_cases"] = sum(x > 0 for x, _ in cases)
+        row["format_break_cases_ci95"] = list(trials.clopper_pearson(row["format_break_cases"], len(cases)))
+        row["cases"] = len(cases)
         row["routing_rate"] = row["routed_epochs"] / row["epochs"] if row["epochs"] else None
         row["findings_per_routed_epoch"] = row["findings"] / row["routed_epochs"] if row["routed_epochs"] else None
         row["fm_codes"] = dict(sorted(row["fm_codes"].items()))
     return {s: out[s] for s in SUBSETS if s in out}
-
-
-def log_totals(items: Sequence[LogInput]) -> dict[str, int]:
-    """Counts over every given log together, never per log or per model: epochs, errored
-    epochs, format-break epochs (FM-000: a parse failure or, decision D-R20, an errored
-    epoch) with how many of them are errored, unscored epochs and carried epochs. What the
-    withheld report prints on the evaluation split (section 9: until the second look is
-    frozen "no per-model score the run prints is read")."""
-    rp = load_review_packet()
-    out = {"logs": len(items), "epochs": 0, "errored_epochs": 0, "format_break_epochs": 0,
-           "format_break_errored_epochs": 0, "unscored_epochs": 0, "carried_epochs": 0}
-    for item in items:
-        for s in item.log.samples or ():
-            carried = bool(rp.carried_reasons(s))
-            fb, errored, unscored = _epoch_kinds(s, carried)
-            out["epochs"] += 1
-            out["errored_epochs"] += errored
-            out["format_break_epochs"] += fb
-            out["format_break_errored_epochs"] += fb and errored
-            out["unscored_epochs"] += unscored
-            out["carried_epochs"] += carried
-    return out
 
 
 def missing_outputs(log: Any) -> dict[str, dict[str, int]]:
@@ -773,7 +839,9 @@ def record_tables(record: Any, run_id: str, kinds: Mapping[str, str | None], *,
     extractor's false-alarm rate) by route key and route class, the verdict distribution by
     route class, unsettleable-route counts by route key and the defect epochs among them,
     narrative members and units by class, whole-narrative `wrong` counts (members and units)
-    by class, and the audit verdicts by code.
+    by class, and the audit verdicts by code. kinds holds every case of the run, so a subset
+    in which no review member sits has a table too, with zeros. The share of a route class
+    with no finding is None.
 
     Two counts read the same source as the lines beside them (decision D-R20): the defect
     epochs by route key are `defects` (trials.defect_epochs, the epochs the sensitivity row
@@ -798,6 +866,9 @@ def record_tables(record: Any, run_id: str, kinds: Mapping[str, str | None], *,
             "audit_by_code": defaultdict(Counter),
         })
 
+    for case_kind in kinds.values():
+        for subset in subsets_of(case_kind):
+            row_for(subset)
     for m in members:
         kind = m.get("member_kind")
         for subset in subsets_of(kinds.get(str(m.get("sample_id")))):
@@ -831,7 +902,9 @@ def record_tables(record: Any, run_id: str, kinds: Mapping[str, str | None], *,
 
     def finish(row: dict[str, Any]) -> dict[str, Any]:
         share_key = {k: row["correct_by_route_key"][k] / n for k, n in row["findings_by_route_key"].items() if n}
-        share_cls = {k: row["correct_by_route_class"][k] / n for k, n in row["findings_by_route_class"].items() if n}
+        by_class = row["findings_by_route_class"]
+        share_cls = {c: row["correct_by_route_class"][c] / by_class[c] if by_class.get(c) else None
+                     for c in (*ROUTE_CLASSES, *by_class)}
         return {
             "findings_by_route_key": dict(sorted(row["findings_by_route_key"].items())),
             "finding_units_by_route_key": {k: len(v) for k, v in sorted(row["finding_units_by_route_key"].items())},
@@ -980,19 +1053,31 @@ def second_look_block(second_look_dir: str, checks: Checks) -> dict[str, Any]:
             "reviewer": man.get("reviewer"), "date": man.get("date")}
 
 
-def freeze_block(checks: Checks, args: argparse.Namespace | None) -> dict[str, Any]:
+def _path_in(repo: Path, path: Any) -> str | None:
+    """A manifest's path from the root of the repository, or its file name when it lies outside:
+    the report is published, and a local path is not."""
+    if not path:
+        return None
+    try:
+        return Path(path).resolve().relative_to(repo.resolve()).as_posix()
+    except ValueError:
+        return Path(path).name
+
+
+def freeze_block(checks: Checks, args: argparse.Namespace | None, repo: Path) -> dict[str, Any]:
     """The freeze commits with their archive URLs (given as arguments) and every file hash."""
     a = args or argparse.Namespace()
     first = checks.first_manifest or {}
     second = checks.second_manifest or {}
     return {
-        "first": {"manifest": str(checks.first_path) if checks.first_path else None,
+        "first": {"manifest": _path_in(repo, checks.first_path),
                   "manifest_sha256": checks.first_sha256, "freeze_commit": checks.first_commit or None,
                   "archive_url": getattr(a, "first_archive", None), "archive_date": getattr(a, "first_archive_date", None),
                   "run_commit": first.get("run_commit"), "logs": first.get("logs"),
                   "private_files": first.get("private_files"), "vocab_sha256": first.get("vocab_sha256"),
                   "settlement_table_sha256": first.get("settlement_table_sha256")},
-        "second": {"manifest": checks.second_info.get("path"), "manifest_sha256": checks.second_info.get("sha256"),
+        "second": {"manifest": _path_in(repo, checks.second_info.get("path")),
+                   "manifest_sha256": checks.second_info.get("sha256"),
                    "commit": checks.second_info.get("commit"),
                    "archive_url": getattr(a, "second_archive", None),
                    "archive_date": getattr(a, "second_archive_date", None),
@@ -1001,14 +1086,23 @@ def freeze_block(checks: Checks, args: argparse.Namespace | None) -> dict[str, A
     }
 
 
+def archive_names_commit(url: str, commit: Any) -> bool:
+    """Whether an archive address is a Wayback Machine copy of the page of this commit. The page itself
+    is not opened."""
+    found = re.fullmatch(r"https://web\.archive\.org/web/\d+/https://github\.com/[^/]+/[^/]+/commit/([0-9a-f]{7,40})/?", url)
+    return found is not None and _same_commit(found[1], str(commit or ""))
+
+
 def missing_archive_items(freezes: Mapping[str, Any]) -> list[str]:
     """What the run report lacks of section 8's "the archive URL and date go in the run
-    report", for both freeze commits."""
+    report", for both freeze commits. An address of another page is no archive of the commit."""
     out = []
-    for name in ("first", "second"):
+    for name, key in (("first", "freeze_commit"), ("second", "commit")):
         f = freezes.get(name) or {}
         if not f.get("archive_url"):
             out.append(f"the {name} freeze commit's archive URL")
+        elif not archive_names_commit(str(f["archive_url"]), f.get(key)):
+            out.append(f"the {name} freeze commit's archive URL (the address given is not an archived page of that commit)")
         if not f.get("archive_date"):
             out.append(f"the {name} freeze commit's archive date")
     return out
@@ -1039,8 +1133,8 @@ TEMPLATE_NOT_IN_RECORD = (
 
 def template_not_in_record(checks: Checks, template: LogInput | None, split: str) -> str | None:
     """Decision D-R20: on the evaluation split the frozen record must name the template
-    run. The INCOMPLETE text when a read record does not, else None. It names no model and
-    no file, so the withheld report may print it too; the exit code is unchanged."""
+    run. The INCOMPLETE text when a read record does not, else None. The exit code is
+    unchanged."""
     if split != EVAL_SPLIT or template is None or checks.record is None:
         return None
     return TEMPLATE_NOT_IN_RECORD if checks.run_ids.get(template.label) is None else None
@@ -1063,8 +1157,9 @@ def h3_block(workers: Sequence[LogInput], reports: Mapping[str, Mapping[str, tri
              gates: Mapping[str, str | None]) -> dict[str, Any]:
     """H3 through icfr_agent_evals/h3.py on the review-settled, audit-adjusted and
     before-D-R9 readings, with each worker's second-look gate result and its reasoning
-    mode read from its log. A run H3 cannot be computed on (not the four roster workers,
-    not 54 difficulty-bearing cases) prints the reason, never a figure."""
+    mode read from its log, and per reading the saturation flags worked out exactly
+    (report_figures.saturation_exact). A run H3 cannot be computed on (not the four roster
+    workers, not 54 difficulty-bearing cases) prints the reason, never a figure."""
     models = sorted(w.model for w in workers)
     if models != sorted(h3.WORKERS):
         return {"computed": False, "reason": f"H3 reads the four roster workers {sorted(h3.WORKERS)}; this run holds "
@@ -1078,9 +1173,12 @@ def h3_block(workers: Sequence[LogInput], reports: Mapping[str, Mapping[str, tri
         out = h3.h3_from_reports(settled, audit, second, k=K, reasoning_modes=modes)
     except h3.Refused as e:
         return {"computed": False, "reason": str(e)}
+    both = {m: {trials.REVIEW_SETTLED: settled[m], trials.AUDIT_ADJUSTED: audit[m]} for m in models}
+    exact = load_report_figures().saturation_exact
     return {
         "computed": True,
-        "readings": {name: h3.result_dict(out[name]) for name in h3.READINGS if name in out},
+        "readings": {name: {**h3.result_dict(out[name]), "saturation_exact": exact(both, name)}
+                     for name in h3.READINGS if name in out},
         "text": {name: h3.format_h3(out[name]) for name in h3.READINGS if name in out},
         "robustness": out["robustness"], "unscored": out["unscored"],
     }
@@ -1117,20 +1215,24 @@ def amended_block(amendment: Mapping[str, Any], workers: Sequence[LogInput], che
     """Every figure an amendment can change, on the amended record beside the frozen ones
     (decision D-M): the review-settled and audit-adjusted figures with the unchanged route-blind
     one (section 6 reports the three together), the sensitivity row, the review-found counts,
-    FM-008, H1 and H3, and the template baseline's row when the record names its run. The H2
-    verdict reads the code audit and H4 the log, which no amendment changes. The second look
-    looked at the frozen verdicts, and each label says so."""
+    the review-queue tables with the findings by source, FM-008, H1 and H3, and the template
+    baseline's row when the record names its run. The routing rates and citation-pass^4 stand
+    beside them (section 8); they read the log, which no amendment changes, and only the
+    review-found count beside citation-pass^4 can move. The H2 verdict reads the code audit and
+    H4 the log, which no amendment changes. The second look looked at the frozen verdicts, and
+    each label says so."""
     rf = load_report_figures()
     out: dict[str, Any] = {"label": AMENDED_LABEL, **rf.amendment_summary(amendment), "workers": {}, "template": None}
     reports: dict[str, dict[str, trials.TrialReport]] = {}
     keep = ("figures", "defect_sensitivity", "second_look_label", "anchor_means", "review_found", "fm008_by_subset",
-            "adversarial_categories")
+            "adversarial_categories", "citation_pass4", "record_tables", "findings_by_source")
 
     def on_amended(item: LogInput, seen: str) -> tuple[dict[str, Any], dict[str, trials.TrialReport]]:
-        _, log_reports = log_only_block(item)
+        log_block, log_reports = log_only_block(item)
         block, found = record_block(item, amendment["record"], checks.run_ids[item.label], log_reports,
                                     label=f"{AMENDED_LABEL}; the frozen verdicts: {seen}")
-        row = {"model": item.model, **{k: block[k] for k in keep}}
+        row = {"model": item.model, **{k: block[k] for k in keep},
+               "routing_rates": {s: r["routing_rate"] for s, r in log_block["epochs"].items()}}
         row["figures"] = {**row["figures"], trials.ROUTE_BLIND: pass_rows(log_reports[trials.ROUTE_BLIND])}
         return row, found
 
@@ -1180,17 +1282,29 @@ def _figure_lines(kind: str, rows: Mapping[str, Any], label: str | None = None, 
     return lines
 
 
-def _citation_lines(rows: Mapping[str, Any]) -> list[str]:
-    lines = ["  citation-pass^4 (decision D-R9: from the log alone, never a content failure):"]
+def _citation_lines(rows: Mapping[str, Any], amended: bool = False) -> list[str]:
+    note = "; unchanged by an amendment, which can move the review-found count only" if amended else ""
+    lines = [f"  citation-pass^4 (decision D-R9: from the log alone, never a content failure{note}):"]
     for subset in _present(rows):
         r = rows[subset]
         found = ("withheld" if r["review_found"] is None
                  else f"{r['review_found']} ({load_registered_lines().NOT_GATED})")
+        exact = r["omitted_tokens"] - r["p12_tokens"] - r["wallet_label_tokens"]
         lines.append(f"    {_sub(subset)}: {_ci(r)}; epochs with an omission {r['epochs_with_omission']}, "
                      f"omitted tokens {r['omitted_tokens']} (P12 {r['p12_tokens']}, wallet-label matcher "
-                     f"{r['wallet_label_tokens']}), not assessable {r['epochs_not_assessable']}; review-found "
-                     f"{found}")
+                     f"{r['wallet_label_tokens']}, any other name the case file holds exactly {exact}), not assessable "
+                     f"{r['epochs_not_assessable']}; review-found {found}")
     return lines
+
+
+def _h3_citation_line(rows: Iterable[tuple[str, Mapping[str, Any]]], mark: str = "") -> str:
+    """Section 8 asks for citation-pass^4 beside H3: one figure per worker on the subset H3 reads.
+    rows: (model id, the worker's citation_pass4 rows)."""
+    shown = "; ".join(f"{h3.MODEL_LABELS.get(model, model)} "
+                      + (_ci(by_subset[POOLED]) if POOLED in by_subset else "no such case in the log")
+                      for model, by_subset in rows)
+    return (f"{mark}citation-pass^4 beside H3, on the difficulty-bearing cases (decision D-R9: from the log alone, "
+            f"never part of the verdict): {shown}")
 
 
 FORMAT_BREAK_NOTE = "a sample error rather than a parse failure, decision D-R20"
@@ -1205,8 +1319,14 @@ def _fm_code_text(codes: Mapping[str, int], errored: int) -> str:
     return ", ".join(parts) or "none"
 
 
+def _interval(ci: Sequence[float] | None) -> str:
+    return "undefined" if ci is None else f"[{ci[0]:.3f}, {ci[1]:.3f}]"
+
+
 def _epoch_lines(rows: Mapping[str, Any]) -> list[str]:
-    lines = ["  epochs (from the log alone):"]
+    lines = ["  epochs (from the log alone; the tries of one case are not independent, so the 95% interval of the "
+             "format-break rate comes from the per-case shares, normal, and stands beside the cases with at least one "
+             "format break, Clopper-Pearson 95% over cases):"]
     for subset in _present(rows):
         r = rows[subset]
         rate = "none" if r["routing_rate"] is None else f"{r['routing_rate']:.3f}"
@@ -1215,8 +1335,10 @@ def _epoch_lines(rows: Mapping[str, Any]) -> list[str]:
         codes = _fm_code_text(r["fm_codes"], r["format_break_errored_epochs"])
         lines.append(f"    {_sub(subset)}: {r['epochs']} epochs; format breaks (FM-000) {r['format_break_epochs']}, "
                      f"format-break rate {fb_rate}, of them errored epochs {r['format_break_errored_epochs']} "
-                     f"({FORMAT_BREAK_NOTE}); unscored epochs {r['unscored_epochs']}; carried failed trials "
-                     f"{r['carried_epochs']}; routing rate {rate} ({r['routed_epochs']} routed epochs); findings per "
+                     f"({FORMAT_BREAK_NOTE}), 95% over per-case shares {_interval(r['format_break_ci95'])}; cases with "
+                     f"at least one format break {r['format_break_cases']}/{r['cases']} "
+                     f"{_interval(r['format_break_cases_ci95'])}; unscored epochs {r['unscored_epochs']}; carried failed "
+                     f"trials {r['carried_epochs']}; routing rate {rate} ({r['routed_epochs']} routed epochs); findings per "
                      f"routed epoch {per}; code-caught FM counts {codes}")
     return lines
 
@@ -1261,12 +1383,12 @@ def _defect_lines(block: Mapping[str, Any]) -> list[str]:
 
 
 def _review_found_lines(block: Mapping[str, Any]) -> list[str]:
-    lines = []
+    lines = [f"  review-found counts, apart from code-caught ({load_report_figures().REVIEW_CODE_UNITS}):"]
     for subset in _present(block["review_found"]):
         r = block["review_found"][subset]
         codes = ", ".join(f"{c} {n}" for c, n in r["codes"].items()) or "none"
-        lines.append(f"  review-found, {_sub(subset)} (counted apart from code-caught): codes {codes}; citation "
-                     f"omissions {r['citation_omissions']} ({load_registered_lines().NOT_GATED}); whole-narrative wrong epochs "
+        lines.append(f"    {_sub(subset)}: findings ruled wrong, by code, {codes}; findings ruled citation omission "
+                     f"{r['citation_omissions']} ({load_registered_lines().NOT_GATED}); whole-narrative wrong epochs "
                      f"{r['whole_narrative_wrong_epochs']}")
     return lines
 
@@ -1284,22 +1406,36 @@ def _record_lines(block: Mapping[str, Any], epochs: Mapping[str, Any]) -> list[s
                  f"{block['fm008_by_subset']}")
     lines.extend(_anchor_mean_lines(block, label))
     lines.extend(_review_found_lines(block))
+    lines.extend(_queue_lines(block))
+    return lines
+
+
+def _queue_lines(block: Mapping[str, Any], mark: str = "") -> list[str]:
+    """The review-queue tables. A route key can hold words of a worker's answer, so the lines
+    count by the public part of the key (registered_lines.public_counts)."""
+    lines: list[str] = []
+    more = load_registered_lines()
     tables = block["record_tables"]
+    if tables:
+        lines.append(f"  {mark}review queue: {more.PUBLIC_KEY_NOTE}")
     for subset in _present(tables):
         t = tables[subset]
-        lines.append(f"  review queue, {_sub(subset)}:")
+        found, share = t["findings_by_route_key"], t["share_ruled_correct_by_route_key"]
+        by_key = more.public_counts(found)
+        correct = more.public_counts({k: round(share[k] * n) for k, n in found.items() if n})
+        lines.append(f"  {mark}review queue, {_sub(subset)}:")
         lines.append(f"    findings by route class {t['findings_by_route_class']}; finding units by route class "
                      f"{t['finding_units_by_route_class']}")
         lines.append(more.source_line(block["findings_by_source"].get(subset)))
-        lines.append(f"    findings by route key {t['findings_by_route_key']}; finding units by route key "
-                     f"{t['finding_units_by_route_key']}")
+        lines.append(f"    findings by route key ({len(found)} distinct key(s)) {by_key}; finding units by route key "
+                     f"{more.public_counts(t['finding_units_by_route_key'])}")
         lines.append(f"    verdict distribution by route class {t['verdicts_by_route_class']}")
         lines.append(f"    extractor health: share of findings ruled correct (false-alarm rate) by route class "
                      f"{_shares(t['share_ruled_correct_by_route_class'])}, by route key "
-                     f"{_shares(t['share_ruled_correct_by_route_key'])}; code-audit extractor_error "
+                     f"{_shares({k: correct[k] / n for k, n in by_key.items() if n})}; code-audit extractor_error "
                      f"{t['audit_extractor_error']}")
-        lines.append(f"    unsettleable routes by route key {t['unsettleable_by_route_key']}; of them extractor or "
-                     f"answer-key defect epochs {t['defect_epochs_by_route_key']}")
+        lines.append(f"    unsettleable routes by route key {more.public_counts(t['unsettleable_by_route_key'])}; of them "
+                     f"extractor or answer-key defect epochs {more.public_counts(t['defect_epochs_by_route_key'])}")
         lines.append(f"    narrative units by class {t['narrative_units_by_class']}; whole-narrative wrong units "
                      f"{t['whole_narrative_wrong_units_by_class']} (members "
                      f"{t['whole_narrative_wrong_members_by_class']})")
@@ -1307,8 +1443,10 @@ def _record_lines(block: Mapping[str, Any], epochs: Mapping[str, Any]) -> list[s
     return lines
 
 
-def _shares(d: Mapping[str, float]) -> str:
-    return "{" + ", ".join(f"{k}: {v:.3f}" for k, v in d.items()) + "}"
+def _shares(d: Mapping[str, float | None]) -> str:
+    """A share of nothing is undefined, never 0."""
+    return ("{" + ", ".join(f"{k}: {'undefined' if v is None else f'{v:.3f}'}" for k, v in d.items()) + "}" if d
+            else "undefined (no finding)")
 
 
 def _second_look_lines(sl: Mapping[str, Any], rid: str | None) -> list[str]:
@@ -1336,7 +1474,11 @@ OLD_RULE_NOTE = "  the reading under the rule before D-R9 is {} (section 8)"
 def _h3_lines(hb: Mapping[str, Any], mark: str = "") -> list[str]:
     if not hb["computed"]:
         return [f"{mark}H3 not computed: {hb['reason']}"]
-    lines = [mark + hb["text"][name] for name in h3.READINGS if name in hb["text"]]
+    lines = []
+    for name in h3.READINGS:
+        if name in hb["text"]:
+            lines.append(mark + hb["text"][name])
+            lines.extend(load_report_figures().saturation_lines(name, hb["readings"][name], mark))
     if h3.BEFORE_D_R9 in hb["text"]:
         lines.append(OLD_RULE_NOTE.format(load_registered_lines().NOT_GATED))
     labels = hb["robustness"].get("labels")
@@ -1363,6 +1505,10 @@ def _amended_row_lines(row: Mapping[str, Any]) -> list[str]:
     lines.append(f"  FM-008 on the amended review-settled trial, per subset {row['fm008_by_subset']}")
     lines.extend(_anchor_mean_lines(row, "amended"))
     lines.extend(_review_found_lines(row))
+    lines.append("  routing rate per subset (from the log alone, unchanged by an amendment): "
+                 + ", ".join(f"{s} {r:.3f}" for s, r in row["routing_rates"].items() if r is not None))
+    lines.extend(_citation_lines(row["citation_pass4"], amended=True))
+    lines.extend(_queue_lines(row, "amended "))
     return lines
 
 
@@ -1391,11 +1537,16 @@ def _amended_lines(block: Mapping[str, Any]) -> list[str]:
         lines.append(OLD_RULE_NOTE.format(load_registered_lines().NOT_GATED))
     lines.append("-- Amended H3")
     lines.extend(_h3_lines(block["h3"], rf.AMENDED_MARK))
+    lines.append(_h3_citation_line(((w["model"], w["citation_pass4"]) for w in block["workers"].values()),
+                                   "unchanged by an amendment: "))
     return lines
 
 
 def format_report(payload: Mapping[str, Any]) -> str:
     lines: list[str] = []
+    if payload["withheld"] and payload["split"] == EVAL_SPLIT:
+        return "\n".join([f"RUN REPORT: split {payload['split']}", "Every figure and every count: " + WITHHELD_EVAL,
+                          *(f"  why: {r}" for r in payload["withheld_reasons"]), "RUN REPORT: DONE"])
     more = load_registered_lines()
     head = "RUN REPORT" if payload["split"] == EVAL_SPLIT else f"RUN REPORT ({REHEARSAL})"
     lines.append(f"{head}: split {payload['split']}, {payload['worker_logs']} worker log(s), k = {K}; "
@@ -1408,13 +1559,6 @@ def format_report(payload: Mapping[str, Any]) -> str:
     if payload["withheld"]:
         lines.append("Review-settled and audit-adjusted figures: " + WITHHELD)
         lines.extend(f"  why: {r}" for r in payload["withheld_reasons"])
-        if payload.get("totals") is not None:
-            t = payload["totals"]
-            lines.append(f"Counts only (pre-registration section 9: until the second look is frozen no per-model "
-                         f"score is read): over all {t['logs']} log(s) together, {t['epochs']} epochs; errored "
-                         f"{t['errored_epochs']}; format breaks (FM-000) {t['format_break_epochs']}, of them errored "
-                         f"epochs {t['format_break_errored_epochs']} ({FORMAT_BREAK_NOTE}); unscored epochs "
-                         f"{t['unscored_epochs']}; carried failed trials {t['carried_epochs']}")
     else:
         fz = payload["freezes"]
         lines.append(f"First record frozen in {fz['first']['freeze_commit']}, second look frozen in "
@@ -1471,11 +1615,12 @@ def format_report(payload: Mapping[str, Any]) -> str:
         run = payload["run"]
         lines.append("== Run")
         lines.append(f"review hours {run['review_hours']} over {run['sittings']} sitting(s) (the run's one record; "
-                     f"worker runs share it); {more.HOURS_ESTIMATE}")
+                     f"worker runs share it), {more.HOURS_LIMIT}; {more.HOURS_ESTIMATE}")
         lines.append(more.NO_COMPOSED_SCORE)
         sl = payload["second_look"]
         lines.append(f"second look: bootstrap seed {sl['bootstrap_seed']} ({sl['bootstrap_seed_check']}); draw seed "
                      f"{sl['draw_seed']}; reviewer {sl['reviewer']}, {sl['date']}")
+        lines.extend(payload["review_limits"]["text"])
         b = sl.get("blinding")
         if b is None:
             lines.append("blinding check: not run (only a full run of four worker runs has one)")
@@ -1502,13 +1647,16 @@ def format_report(payload: Mapping[str, Any]) -> str:
         if payload.get("labeling"):
             lines.append(rf.labeling_line(payload["labeling"]))
         lines.append("== H1 (section 2)")
+        lines.append(more.REVIEW_LIMITS_POINTER)
         lines.extend(rf.h1_lines(payload["h1"]))
         if payload["h1"]["computed"]:
             lines.append(OLD_RULE_NOTE.format(more.NOT_GATED))
         lines.append("== H2 (section 2)")
         lines.extend(rf.h2_lines(payload["h2"]))
         lines.append("== H3 (section 2)")
+        lines.append(more.REVIEW_LIMITS_POINTER)
         lines.extend(_h3_lines(payload["h3"]))
+        lines.append(_h3_citation_line((w["model"], w["log"]["citation_pass4"]) for w in payload["workers"].values()))
     if payload["workers"]:
         lines.append("== H4 (section 2), one verdict per worker, from the logs alone")
         lines.extend(load_report_figures().h4_lines({k: w["consistency"] for k, w in payload["workers"].items()}))
@@ -1531,12 +1679,17 @@ def build_report(workers: Sequence[LogInput], template: LogInput | None, *, pack
                  second_look_commit: str | None = None, blind_check_dir: str | None = None,
                  repo: str | Path | None = None, max_tokens_pin: int | None = None,
                  args: argparse.Namespace | None = None,
-                 judge: Callable[[Checks, Sequence[LogInput]], Mapping[str, Any]] | None = None
-                 ) -> tuple[str, dict[str, Any]]:
+                 judge: Callable[[Checks, Sequence[LogInput]], Mapping[str, Any]] | None = None,
+                 before_figures: Callable[[], None] | None = None) -> tuple[str, dict[str, Any]]:
     """The report text and its JSON payload. Every input check runs first; then the two
-    freeze checks; the record figures only when both pass. judge, given only by
-    scripts/unseal_report.py, is called only when both checks pass, and its block replaces
-    the not-available entries it fills (decision D-R23, unseal step)."""
+    freeze checks; the record figures only when both pass. On the evaluation split a report
+    whose checks do not both pass holds the reasons only. before_figures is called once, on
+    the evaluation split only, right after both checks have passed and before any figure is
+    computed; it raises to stop the report (refuse_before_figures). scripts/judge_queue.py
+    build gives none: it runs before the queue is ruled on and prints no figure. judge, given
+    only by scripts/unseal_report.py and scripts/judge_queue.py, is called only when both
+    checks pass, and its block replaces the not-available entries it fills (decision D-R23,
+    unseal step)."""
     repo_path = Path(repo) if repo is not None else load_pilot_report().REPO_ROOT
     split, fingerprint = check_inputs(workers, template, max_tokens_pin)
     checks = Checks()
@@ -1545,6 +1698,13 @@ def build_report(workers: Sequence[LogInput], template: LogInput | None, *, pack
     check_second_look(checks, second_look_dir, repo=repo_path, manifest=second_look_manifest,
                       commit=second_look_commit, blind_check_dir=blind_check_dir)
     withheld = not checks.passed
+    if withheld and split == EVAL_SPLIT:
+        # The reasons only: nothing read from a log goes into the text or the JSON (decision D-R29).
+        payload = {"split": split, "rehearsal": False, "withheld": True, "withheld_reasons": checks.reasons(),
+                   "workers": {}, "template": None, "freezes": None}
+        return format_report(payload), payload
+    if before_figures is not None and split == EVAL_SPLIT:
+        before_figures()
     payload: dict[str, Any] = {
         "split": split, "rehearsal": split != EVAL_SPLIT, "fingerprint": fingerprint, "withheld": withheld,
         "withheld_reasons": checks.reasons() if withheld else [], "worker_logs": len(workers), "workers": {},
@@ -1553,13 +1713,6 @@ def build_report(workers: Sequence[LogInput], template: LogInput | None, *, pack
     missing = template_not_in_record(checks, template, split)
     if missing:
         payload["incomplete_template"] = missing
-    if withheld and split == EVAL_SPLIT:
-        # Section 9: "Until the second look is frozen ... no per-model score the run prints is
-        # read, and the packet job prints counts only." Totals over every log together, with no
-        # model name, no run label and no per-model rate or score.
-        payload["totals"] = log_totals([*workers, *([template] if template is not None else [])])
-        payload["freezes"] = None  # its log list names files; the withheld JSON holds reasons and totals only
-        return format_report(payload), payload
     reports: dict[str, dict[str, trials.TrialReport]] = {}
     amendment = None
     if not withheld:
@@ -1613,7 +1766,8 @@ def build_report(workers: Sequence[LogInput], template: LogInput | None, *, pack
                           "counts": first.get("counts"),
                           "verdict_distribution_by_route_class": first.get("verdict_distribution_by_route_class")}
         payload["second_look"] = second_look
-        payload["freezes"] = freeze_block(checks, args)
+        payload["review_limits"] = load_registered_lines().review_limits()
+        payload["freezes"] = freeze_block(checks, args, repo_path)
         payload["h1"] = h1_from_reports(workers, reports, gates)
         payload["h2"] = h2_from_record(workers, reports, checks)
         payload["h3"] = h3_block(workers, reports, gates)
@@ -1635,7 +1789,7 @@ def build_report(workers: Sequence[LogInput], template: LogInput | None, *, pack
             payload["not_available"].update(block.pop("still_not_available", {}))
             payload["judge"] = block
     else:
-        payload["freezes"] = freeze_block(checks, args) if checks.first_manifest is not None else None
+        payload["freezes"] = freeze_block(checks, args, repo_path) if checks.first_manifest is not None else None
     return format_report(payload), payload
 
 
@@ -1689,7 +1843,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--second-archive-date", default=None, help="the date of that archive")
     p.add_argument("--repo", default=None, help="the repository holding the manifests (default: this repository)")
     p.add_argument("--max-tokens-pin", type=int, default=None, help="the max_tokens pin, when one is set")
-    p.add_argument("--json", dest="json_out", default=None, help="write the report as JSON to this path")
+    p.add_argument("--json", dest="json_out", default=None,
+                   help="write the report as JSON to this path, which must not be there yet")
     return p
 
 
@@ -1697,22 +1852,37 @@ def _json_safe(payload: Mapping[str, Any]) -> str:
     return json.dumps(payload, indent=2, sort_keys=True, default=str)
 
 
+def check_json_path(path: str | None) -> None:
+    """Refused when --json names a file that is already there: a report is never overwritten."""
+    if path and os.path.lexists(path):
+        raise Refused(f"{path} is already there and is never overwritten; give --json another path")
+
+
+def write_json(path: str, payload: Mapping[str, Any]) -> str:
+    """Write the payload to a new file, whole or not at all, and return the last line to print, which holds its SHA-256."""
+    data = _json_safe(payload).encode("utf-8")
+    try:
+        load_grading_common().write_new_file(Path(path), data)
+    except OSError as e:
+        raise Refused(f"cannot write {path}: {type(e).__name__}") from e
+    return f"report JSON sha256 {hashlib.sha256(data).hexdigest()}"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
+        check_json_path(args.json_out)
+        repo = Path(args.repo) if args.repo else load_pilot_report().REPO_ROOT
         workers = [LogInput(label, path, read_log(path, f"worker {label}"), "worker") for label, path in args.worker]
         template = LogInput("template", args.template, read_log(args.template, "template"), "template")
         text, payload = build_report(
             workers, template, packet_dir=args.packet_dir, manifest=args.manifest, freeze_commit=args.freeze_commit,
             second_look_dir=args.second_look_dir, second_look_manifest=args.second_look_manifest,
             second_look_commit=args.second_look_commit, blind_check_dir=args.blind_check_dir, repo=args.repo,
-            max_tokens_pin=args.max_tokens_pin, args=args)
+            max_tokens_pin=args.max_tokens_pin, args=args,
+            before_figures=lambda: refuse_before_figures(repo, args.packet_dir))
         if args.json_out:
-            try:
-                with open(args.json_out, "w", encoding="utf-8", newline="\n") as fh:
-                    fh.write(_json_safe(payload))
-            except OSError as e:
-                raise Refused(f"cannot write {args.json_out}: {type(e).__name__}") from e
+            text += "\n" + write_json(args.json_out, payload)
     except (Refused, GateError) as e:
         print(f"REFUSED: {e}", file=sys.stderr)
         return EXIT_REFUSED
